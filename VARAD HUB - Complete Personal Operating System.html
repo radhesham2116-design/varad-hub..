@@ -1,0 +1,3767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#141414" />
+  <meta name="description" content="VARAD HUB — Everything you need. One place. Personal OS, Digital Pen Studio, CA Space, and Film Studio." />
+  <title>VARAD HUB — Everything you need. One place.</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    :root {
+      --bg-outer: #EFECE6;
+      --bg-canvas: #FAF9F5;
+      --bg-panel: #EFECE6;
+      --ink-sidebar: #141414;
+      --ink-primary: #141414;
+      --ink-muted: #6E6D68;
+      --pastel-yellow: #F6DF78;
+      --pastel-pink: #F3C2DF;
+      --pastel-sage: #B4C488;
+      --pastel-blue: #B6D3EE;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body, #app-root {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: var(--bg-outer);
+      color: var(--ink-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: rgba(20, 20, 20, 0.16);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app-root"></div>
+
+  <script>
+    // =========================================================================
+    // 1. CONSTANTS, SCHEMA & STATE INITIALIZATION
+    // =========================================================================
+
+    const CA_SUBJECTS = [
+      'Accounting',
+      'Business Laws',
+      'Quantitative Aptitude',
+      'Business Economics',
+    ];
+
+    const SCENE_STATUSES = ['Idea', 'Writing', 'Ready', 'Shot', 'Completed'];
+
+    const PEN_COLORS = [
+      { name: 'Charcoal Ink', value: '#141414' },
+      { name: 'Royal Navy', value: '#052659' },
+      { name: 'Crimson', value: '#DC2626' },
+      { name: 'Emerald', value: '#15803D' },
+      { name: 'Magenta', value: '#DB2777' },
+      { name: 'Amber', value: '#D97706' },
+    ];
+
+    const HIGHLIGHTER_COLORS = [
+      { name: 'Butter Yellow', value: '#F6DF78' },
+      { name: 'Blush Pink', value: '#F3C2DF' },
+      { name: 'Sage Green', value: '#B4C488' },
+      { name: 'Sky Blue', value: '#B6D3EE' },
+    ];
+
+    const WEEKLY_FOCUS = [
+      { day: 'Mon', hours: 6.5 },
+      { day: 'Tue', hours: 7.5 },
+      { day: 'Wed', hours: 6.0 },
+      { day: 'Thu', hours: 8.0 },
+      { day: 'Fri', hours: 7.0 },
+      { day: 'Sat', hours: 8.5 },
+      { day: 'Sun', hours: 5.5 },
+    ];
+
+    const SUPABASE_SQL_SCHEMA = `-- VARAD HUB: PostgreSQL + Row Level Security (RLS) + Storage Schema
+create extension if not exists "uuid-ossp";
+
+create table if not exists public.pen_notebooks (
+  id uuid default uuid_generate_v4() primary key,
+  user_id uuid references auth.users on delete cascade not null,
+  title text not null,
+  category text not null,
+  pages jsonb default '[]'::jsonb,
+  updated_at timestamptz default now()
+);
+alter table public.pen_notebooks enable row level security;
+create policy "Users own pen notebooks" on public.pen_notebooks
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create table if not exists public.ca_chapters (
+  id uuid default uuid_generate_v4() primary key,
+  user_id uuid references auth.users on delete cascade not null,
+  subject text not null,
+  chapter_no int not null,
+  title text not null,
+  status text default 'Not Started',
+  hours_logged numeric default 0,
+  revisions int default 0,
+  notes text default ''
+);
+alter table public.ca_chapters enable row level security;
+create policy "Users own ca chapters" on public.ca_chapters
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create table if not exists public.film_scenes (
+  id uuid default uuid_generate_v4() primary key,
+  user_id uuid references auth.users on delete cascade not null,
+  project_id text,
+  scene_number text not null,
+  title text not null,
+  location text,
+  time_of_day text,
+  characters text,
+  description text,
+  dialogue text,
+  props_and_costumes text,
+  status text default 'Idea'
+);
+alter table public.film_scenes enable row level security;
+create policy "Users own film scenes" on public.film_scenes
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+insert into storage.buckets (id, name, public)
+values ('varad-hub-vault', 'varad-hub-vault', false)
+on conflict (id) do nothing;
+`;
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function formatISTTime(d = new Date()) {
+      return d.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+
+    function formatISTFullClock(d = new Date()) {
+      return d.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+    }
+
+    function formatISTDateLong(d = new Date()) {
+      return d.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    }
+
+    function getISTDateIso(offsetDays = 0) {
+      const target = new Date(Date.now() + offsetDays * 86400000);
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(target);
+    }
+
+    function createInitialWorkspace() {
+      const todayIso = getISTDateIso(0);
+      const tomorrowIso = getISTDateIso(1);
+
+      return {
+        notebooks: [
+          {
+            id: 'nb-1',
+            title: 'CA Accounting — T-Accounts & Journal Roughs',
+            category: 'CA Foundation',
+            updatedAt: new Date().toISOString(),
+            pages: [
+              {
+                id: 'pg-1',
+                title: 'Page 1 — BRS & Depreciation',
+                template: 'grid',
+                dataUrl: '',
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+          {
+            id: 'nb-2',
+            title: 'Monsoon Frequency — Storyboards & Blocking',
+            category: 'Film Storyboards',
+            updatedAt: new Date().toISOString(),
+            pages: [
+              {
+                id: 'pg-2',
+                title: 'Scene 01A — Framing Panels',
+                template: 'storyboard',
+                dataUrl: '',
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+          {
+            id: 'nb-3',
+            title: 'Daily Mindmap & Scratchpad',
+            category: 'Personal',
+            updatedAt: new Date().toISOString(),
+            pages: [
+              {
+                id: 'pg-3',
+                title: 'Page 1',
+                template: 'dots',
+                dataUrl: '',
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        ],
+        caChapters: [
+          {
+            id: 'ch-1',
+            subject: 'Accounting',
+            chapterNo: 1,
+            title: 'Theoretical Framework & Accounting Standards',
+            status: 'Mastered',
+            hoursLogged: 14,
+            revisions: 3,
+            notes: 'GAAP concepts, matching principle, AS-1 to AS-10 summary.',
+          },
+          {
+            id: 'ch-2',
+            subject: 'Accounting',
+            chapterNo: 2,
+            title: 'Accounting Process, BRS & Rectification',
+            status: 'Revised',
+            hoursLogged: 19,
+            revisions: 2,
+            notes: 'Watch out for favorable vs overdraft starting balances in BRS.',
+          },
+          {
+            id: 'ch-3',
+            subject: 'Accounting',
+            chapterNo: 3,
+            title: 'Inventories & Depreciation Accounting',
+            status: 'In Progress',
+            hoursLogged: 9,
+            revisions: 1,
+            notes: 'SLM vs WDV and change of method disclosure rules.',
+          },
+          {
+            id: 'ch-4',
+            subject: 'Business Laws',
+            chapterNo: 1,
+            title: 'Indian Regulatory Framework & Contract Basics',
+            status: 'Mastered',
+            hoursLogged: 12,
+            revisions: 3,
+            notes: 'Essentials of valid contract u/s 10 and offer/acceptance rules.',
+          },
+          {
+            id: 'ch-5',
+            subject: 'Business Laws',
+            chapterNo: 2,
+            title: 'Consideration, Capacity, Free Consent & Sale of Goods',
+            status: 'Revised',
+            hoursLogged: 18,
+            revisions: 2,
+            notes: 'Minor agreements void ab initio; conditions vs warranties.',
+          },
+          {
+            id: 'ch-6',
+            subject: 'Quantitative Aptitude',
+            chapterNo: 1,
+            title: 'Ratio, Proportion, Indices, Equations & TVM',
+            status: 'Mastered',
+            hoursLogged: 16,
+            revisions: 3,
+            notes: 'Practice present value of annuity due shortcuts.',
+          },
+          {
+            id: 'ch-7',
+            subject: 'Quantitative Aptitude',
+            chapterNo: 2,
+            title: 'Permutations, Combinations, Sequence & Probability',
+            status: 'In Progress',
+            hoursLogged: 10,
+            revisions: 1,
+            notes: 'Conditional probability and Bayes theorem problem set.',
+          },
+          {
+            id: 'ch-8',
+            subject: 'Business Economics',
+            chapterNo: 1,
+            title: 'Demand, Supply, Consumer Behaviour & Production',
+            status: 'Revised',
+            hoursLogged: 15,
+            revisions: 2,
+            notes: 'Income, cross, and price elasticity curves & returns to scale.',
+          },
+        ],
+        caMockTests: [
+          {
+            id: 'mt-1',
+            subject: 'Accounting',
+            title: 'ICAI MTP Series I — Paper 1',
+            date: todayIso,
+            score: 74,
+            maxMarks: 100,
+            timeTakenMins: 172,
+            takeaways: 'Tally achieved on first attempt; tighten working note timing.',
+          },
+          {
+            id: 'mt-2',
+            subject: 'Business Laws',
+            title: 'Contract & Sale of Goods Mock',
+            date: todayIso,
+            score: 79,
+            maxMarks: 100,
+            timeTakenMins: 160,
+            takeaways: 'Cite exact sections and structure conclusion clearly.',
+          },
+          {
+            id: 'mt-3',
+            subject: 'Quantitative Aptitude',
+            title: 'TVM & Probability Sprint',
+            date: todayIso,
+            score: 85,
+            maxMarks: 100,
+            timeTakenMins: 112,
+            takeaways: 'Strong accuracy on annuities.',
+          },
+          {
+            id: 'mt-4',
+            subject: 'Business Economics',
+            title: 'Microeconomics Full Test',
+            date: todayIso,
+            score: 88,
+            maxMarks: 100,
+            timeTakenMins: 105,
+            takeaways: 'High score on market structures and elasticity.',
+          },
+        ],
+        caSchedule: [
+          { id: 'cas-1', timeSlot: '07:00 - 09:00', subject: 'Accounting', topic: 'Depreciation & BRS Practice', done: true },
+          { id: 'cas-2', timeSlot: '10:30 - 12:00', subject: 'Business Laws', topic: 'Sale of Goods Act Case Studies', done: true },
+          { id: 'cas-3', timeSlot: '16:30 - 18:00', subject: 'Quantitative Aptitude', topic: 'Probability & TVM Drill', done: false },
+          { id: 'cas-4', timeSlot: '20:00 - 21:15', subject: 'Business Economics', topic: 'Market Forms Revision', done: false },
+        ],
+        stories: [
+          {
+            id: 'st-1',
+            title: 'MONSOON FREQUENCY',
+            genre: 'Neo-Noir Thriller',
+            logline: 'A late-night coastal radio operator intercepts distress signals from a ship lost forty years earlier.',
+            synopsis: 'During peak monsoon at an isolated Konkan weather station, Aarav uncovers a cover-up tying his family to a vanished cargo vessel.',
+            stage: 'Drafting',
+            updatedAt: new Date().toISOString(),
+          },
+          {
+            id: 'st-2',
+            title: 'THE LEDGER OF SILENCE',
+            genre: 'Psychological Drama',
+            logline: 'A sharp auditor finds coded coordinates hidden inside a century-old mill ledger.',
+            synopsis: 'Every reconciled entry reveals a clue to a quiet disappearance.',
+            stage: 'Pitch Ready',
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        filmProjects: [
+          {
+            id: 'fp-1',
+            title: 'MONSOON FREQUENCY',
+            genre: 'Neo-Noir Thriller',
+            status: 'Pre-Production',
+            shootDate: tomorrowIso,
+            notes: 'Anamorphic prime set + warm practical desk lamp rig locked.',
+            progress: 70,
+          },
+          {
+            id: 'fp-2',
+            title: 'ECHOES OF HARBOUR',
+            genre: 'Atmospheric Short',
+            status: 'Post-Production',
+            shootDate: todayIso,
+            notes: 'Color grading and coastal foley mix in progress.',
+            progress: 90,
+          },
+        ],
+        screenplays: [
+          {
+            id: 'sp-1',
+            title: 'MONSOON FREQUENCY — Shooting Draft',
+            characters: [
+              { id: 'char-1', name: 'AARAV (28)', description: 'Quiet acoustic engineer, observant, wears a dark storm jacket.' },
+              { id: 'char-2', name: 'MEERA (31)', description: 'Sharp maritime archivist who questions every official log.' },
+            ],
+            scriptBody: `INT. COASTAL RADIO STATION - NIGHT\n\nRain streaks across salt-stained glass. A warm desk lamp illuminates an analog shortwave tuner.\n\nAARAV\n(into headset mic)\nStation Konkan-4 listening on 4125 kHz. Identify your vessel.\n\nStatic swells, then resolves into a steady, calm voice.\n\nVOICE (V.O.)\nManifest sealed. Bearing zero-four-zero.`,
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        filmScenes: [
+          {
+            id: 'sc-1',
+            projectId: 'fp-1',
+            sceneNumber: '01A',
+            title: 'The Midnight Signal',
+            location: 'INT. COASTAL RADIO TOWER',
+            timeOfDay: 'NIGHT',
+            characters: 'Aarav',
+            description: 'Slow push-in toward the glowing frequency dial as rain drums outside.',
+            dialogue: 'AARAV: "Station Konkan-4 listening on 4125 kHz. Identify your vessel."',
+            propsAndCostumes: 'Vintage shortwave receiver, studio headphones, storm jacket',
+            status: 'Ready',
+          },
+          {
+            id: 'sc-2',
+            projectId: 'fp-1',
+            sceneNumber: '02',
+            title: 'Jetty at Blue Hour',
+            location: 'EXT. HARBOUR JETTY',
+            timeOfDay: 'DAWN',
+            characters: 'Aarav, Meera',
+            description: 'Tracking walk along wet stone steps as fog lifts over the water.',
+            dialogue: 'MEERA: "That ship never cleared port in eighty-six."',
+            propsAndCostumes: 'Archival ledger file, metal flask, trench coat',
+            status: 'Writing',
+          },
+          {
+            id: 'sc-3',
+            projectId: 'fp-2',
+            sceneNumber: '04',
+            title: 'Last Ferry Silhouette',
+            location: 'EXT. DOCKYARD PIER',
+            timeOfDay: 'DUSK',
+            characters: 'Ensemble',
+            description: 'Wide shot silhouette framed against amber twilight.',
+            dialogue: 'Low foghorn and ambient waves.',
+            propsAndCostumes: 'Warm deck lanterns, canvas duffel bags',
+            status: 'Completed',
+          },
+        ],
+        moodboard: [
+          {
+            id: 'mb-1',
+            projectId: 'fp-1',
+            sceneRef: 'Scene 01A',
+            title: 'Warm Tungsten & Slate Contrast',
+            notes: '2.39:1 wide framing — warm amber lamp practical against cool slate rain.',
+            imageDataUrl:
+              'data:image/svg+xml;utf8,' +
+              encodeURIComponent(
+                `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#141414"/><stop offset="65%" stop-color="#27272A"/><stop offset="100%" stop-color="#3F3F46"/></linearGradient><radialGradient id="lamp" cx="68%" cy="54%" r="36%"><stop offset="0%" stop-color="#F6DF78" stop-opacity="0.9"/><stop offset="100%" stop-color="#F6DF78" stop-opacity="0"/></radialGradient></defs><rect width="800" height="450" fill="url(#g)"/><rect width="800" height="450" fill="url(#lamp)"/><circle cx="544" cy="243" r="36" fill="#FEF08A"/><text x="44" y="64" fill="#FAF9F5" font-family="monospace" font-size="15" letter-spacing="2">MONSOON FREQUENCY // SCENE 01A MOOD FRAME</text><text x="44" y="402" fill="#F3C2DF" font-family="sans-serif" font-size="14">WARM AMBER PRACTICAL + COOL RAIN WINDOW</text></svg>`
+              ),
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        events: [
+          {
+            id: 'ev-1',
+            date: todayIso,
+            timeRange: '07:00 - 09:00',
+            title: 'CA Accounting — BRS & Depreciation',
+            subtitle: 'Paper 1 • T-accounts & practice sums',
+            tag: 'CA Prep',
+            pastelBg: '#F3C2DF',
+            completed: true,
+          },
+          {
+            id: 'ev-2',
+            date: todayIso,
+            timeRange: '10:30 - 12:00',
+            title: 'Business Laws — Contract & SOGA',
+            subtitle: 'Paper 2 • Case law writing practice',
+            tag: 'CA Prep',
+            pastelBg: '#B6D3EE',
+            completed: true,
+          },
+          {
+            id: 'ev-3',
+            date: todayIso,
+            timeRange: '16:30 - 18:00',
+            title: 'Film Studio — Scene 01A Storyboard',
+            subtitle: 'Monsoon Frequency • Digital Pen blocking',
+            tag: 'Film Studio',
+            pastelBg: '#F6DF78',
+            completed: false,
+          },
+          {
+            id: 'ev-4',
+            date: todayIso,
+            timeRange: '20:00 - 21:15',
+            title: 'Quantitative Aptitude MCQ Drill',
+            subtitle: 'Paper 3 • Timed TVM & probability set',
+            tag: 'CA Prep',
+            pastelBg: '#B4C488',
+            completed: false,
+          },
+        ],
+        tasks: [
+          { id: 'tk-1', title: 'Complete 35 Quantitative Aptitude TVM problems', category: 'CA Prep', dueDate: todayIso, priority: 'High', completed: false },
+          { id: 'tk-2', title: 'Sketch 4 storyboard panels for Scene 01A in Pen Studio', category: 'Film Studio', dueDate: todayIso, priority: 'High', completed: false },
+          { id: 'tk-3', title: 'Revise Accounting BRS overdraft adjustments', category: 'CA Prep', dueDate: todayIso, priority: 'Medium', completed: true },
+          { id: 'tk-4', title: 'Confirm jetty dawn call sheet & props list', category: 'Film Studio', dueDate: tomorrowIso, priority: 'Medium', completed: false },
+        ],
+        quickNotes: [
+          {
+            id: 'qn-1',
+            title: 'Today’s High-Priority Checklist',
+            content: '• Finish Quant TVM practice before dinner.\n• Sketch Scene 01A lighting & camera angles.\n• Review Business Laws case answer structure.',
+            tag: 'Pinned',
+            pinned: true,
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        files: [
+          {
+            id: 'fl-1',
+            name: 'CA_Foundation_Study_Checklist.txt',
+            workspace: 'CA Space',
+            tag: 'Revision',
+            sizeLabel: '2 KB',
+            dataUrl:
+              'data:text/plain;charset=utf-8,' +
+              encodeURIComponent('VARAD HUB — CA FOUNDATION REVISION CHECKLIST\n1. Accounting Standards & BRS\n2. Contract Act & Sale of Goods Act\n3. Time Value of Money & Probability\n4. Demand, Supply & Market Equilibrium'),
+            uploadedAt: new Date().toISOString(),
+          },
+        ],
+        activities: [
+          { id: 'ac-1', module: 'CA Space', action: 'Logged Mock Test score in Accounting (74/100)', timestamp: formatISTTime() },
+          { id: 'ac-2', module: 'Pen Studio', action: 'Opened BRS & Depreciation grid page', timestamp: formatISTTime() },
+          { id: 'ac-3', module: 'Film Studio', action: 'Marked Scene 01A status as Ready', timestamp: formatISTTime() },
+        ],
+      };
+    }
+
+    // =========================================================================
+    // 2. VANILLA STATE MANAGER & PERSISTENCE
+    // =========================================================================
+
+    const state = {
+      currentUser: null,
+      authMode: 'signin',
+      authEmail: '',
+      authPassword: '',
+      authName: '',
+      authFeedback: null,
+
+      supabaseConfig: { url: '', anonKey: '', connected: false },
+      showSupabaseModal: false,
+      copiedSql: false,
+
+      data: createInitialWorkspace(),
+      activeNav: 'dashboard',
+      focusMode: false,
+
+      searchQuery: '',
+      searchFilter: 'All',
+      searchFocused: false,
+
+      calendarMonth: new Date(),
+      selectedDateIso: getISTDateIso(0),
+      showAddEventModal: false,
+      newEvTitle: '',
+      newEvSubtitle: '',
+      newEvTime: '18:00 - 19:30',
+      newEvTag: 'CA Prep',
+      newEvColor: '#F3C2DF',
+
+      selectedQueueId: 'ch-2',
+      caSubjectFilter: 'All',
+      filmSubTab: 'story',
+      mbProjectFilter: 'ALL',
+      replacingMoodId: null,
+
+      // Digital Pen Studio state
+      penNotebookId: 'nb-1',
+      penPageIdx: 0,
+      penTool: 'fountain',
+      penInkColor: '#141414',
+      penHighlighterColor: '#F6DF78',
+      penStrokeSize: 3,
+      penPalmRejection: true,
+      penStylusReadout: 'Palm Rejection ON (Pen Only) • Ready for Stylus',
+      penTextPos: null,
+      penTextVal: '',
+
+      toast: null,
+      now: new Date(),
+    };
+
+    let penCanvas = null;
+    let penWrap = null;
+    let penDrawing = false;
+    let penLastPt = null;
+    let penUndoStack = [];
+    let penRedoStack = [];
+    let toastTimer = null;
+
+    function loadInitialSession() {
+      try {
+        const savedAuth = localStorage.getItem('varad_hub_auth_v6');
+        if (savedAuth) state.currentUser = JSON.parse(savedAuth);
+      } catch {}
+      try {
+        const savedSb = localStorage.getItem('varad_hub_supabase_v6');
+        if (savedSb) state.supabaseConfig = JSON.parse(savedSb);
+      } catch {}
+      if (state.currentUser) {
+        loadUserWorkspace(state.currentUser.id);
+      }
+    }
+
+    function loadUserWorkspace(userId) {
+      try {
+        const raw = localStorage.getItem(`varad_hub_state_v6_${userId}`);
+        if (raw) {
+          state.data = { ...createInitialWorkspace(), ...JSON.parse(raw) };
+        } else {
+          const seed = createInitialWorkspace();
+          state.data = seed;
+          localStorage.setItem(`varad_hub_state_v6_${userId}`, JSON.stringify(seed));
+        }
+      } catch {
+        state.data = createInitialWorkspace();
+      }
+      state.penNotebookId = state.data.notebooks[0]?.id || 'nb-1';
+      state.penPageIdx = 0;
+    }
+
+    function persistWorkspace() {
+      if (!state.currentUser) return;
+      try {
+        localStorage.setItem(`varad_hub_state_v6_${state.currentUser.id}`, JSON.stringify(state.data));
+      } catch (err) {
+        console.error('Storage error:', err);
+      }
+    }
+
+    function showToast(msg) {
+      state.toast = msg;
+      renderToastOnly();
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        state.toast = null;
+        renderToastOnly();
+      }, 2600);
+    }
+
+    function logActivity(module, action) {
+      state.data.activities = [
+        {
+          id: `ac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          module,
+          action,
+          timestamp: formatISTTime(),
+        },
+        ...state.data.activities.slice(0, 19),
+      ];
+      persistWorkspace();
+    }
+
+    function updateData(mutator) {
+      mutator(state.data);
+      persistWorkspace();
+      renderApp();
+    }
+
+    function computeMetrics() {
+      const chapters = state.data.caChapters;
+      const totalStudyHours = chapters.reduce((sum, ch) => sum + Number(ch.hoursLogged || 0), 0);
+      const syllabusCompletion = chapters.length
+        ? Math.round(
+            chapters.reduce((sum, ch) => {
+              if (ch.status === 'Mastered') return sum + 100;
+              if (ch.status === 'Revised') return sum + 75;
+              if (ch.status === 'In Progress') return sum + 45;
+              return sum;
+            }, 0) / chapters.length
+          )
+        : 0;
+
+      const subjectStats = CA_SUBJECTS.map((subj) => {
+        const list = chapters.filter((c) => c.subject === subj);
+        const hours = list.reduce((s, c) => s + Number(c.hoursLogged || 0), 0);
+        const pct = list.length
+          ? Math.round(
+              list.reduce((s, c) => {
+                if (c.status === 'Mastered') return s + 100;
+                if (c.status === 'Revised') return s + 75;
+                if (c.status === 'In Progress') return s + 45;
+                return s;
+              }, 0) / list.length
+            )
+          : 0;
+        return {
+          short: subj === 'Quantitative Aptitude' ? 'Quant' : subj === 'Business Economics' ? 'Econ' : subj.split(' ')[0],
+          full: subj,
+          hours,
+          pct,
+        };
+      });
+
+      const mockTrend = state.data.caMockTests.map((m, idx) => ({
+        label: `T${idx + 1}`,
+        title: m.title,
+        pct: Math.round((Number(m.score || 0) / Number(m.maxMarks || 100)) * 100),
+      }));
+
+      const totalPenPages = state.data.notebooks.reduce((sum, nb) => sum + (nb.pages ? nb.pages.length : 0), 0);
+      const openTasks = state.data.tasks.filter((t) => !t.completed).length;
+
+      return { totalStudyHours, syllabusCompletion, subjectStats, mockTrend, totalPenPages, openTasks };
+    }
+
+    // =========================================================================
+    // 3. INTERACTIVE SVG & CANVAS ANALYTICS CHARTS
+    // =========================================================================
+
+    function buildBarChartSvg(items, heightClass = 'h-28') {
+      const maxVal = 100;
+      return `
+        <div class="${heightClass} w-full flex items-end justify-between gap-2 pt-3 px-1">
+          ${items
+            .map((it) => {
+              const clamped = Math.max(0, Math.min(100, Number(it.pct || 0)));
+              const barPct = Math.max(8, Math.round((clamped / maxVal) * 100));
+              return `
+                <div class="flex-1 flex flex-col items-center justify-end h-full group" title="${escapeHtml(it.short)}: ${clamped}%">
+                  <span class="text-[9px] font-bold opacity-0 group-hover:opacity-100 transition mb-0.5">${clamped}%</span>
+                  <div class="w-full max-w-[22px] flex-1 flex items-end">
+                    <div style="height: ${barPct}%" class="w-full bg-[#141414] rounded-t-lg transition-all duration-300"></div>
+                  </div>
+                  <span class="text-[10px] font-bold text-[#141414] mt-1 truncate max-w-full">${escapeHtml(it.short)}</span>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    function buildAreaChartSvg(items, heightClass = 'h-28') {
+      const w = 320;
+      const h = 92;
+      const padX = 14;
+      const padTop = 10;
+      const padBot = 18;
+      const plotW = w - padX * 2;
+      const plotH = h - padTop - padBot;
+      const maxH = Math.max(10, ...items.map((d) => Number(d.hours || 0)));
+
+      const pts = items.map((d, i) => {
+        const x = padX + (i / Math.max(1, items.length - 1)) * plotW;
+        const y = padTop + plotH - (Number(d.hours || 0) / maxH) * plotH;
+        return { x, y, day: d.day, hours: d.hours };
+      });
+
+      const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+      const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+
+      return `
+        <div class="${heightClass} w-full">
+          <svg viewBox="0 0 ${w} ${h}" class="w-full h-full overflow-visible">
+            <path d="${areaPath}" fill="#141414" fill-opacity="0.14" />
+            <path d="${linePath}" fill="none" stroke="#141414" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts
+              .map(
+                (p) => `
+              <g>
+                <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="#141414" />
+                <text x="${p.x.toFixed(1)}" y="${h - 2}" text-anchor="middle" fill="#141414" font-size="9" font-weight="700">${escapeHtml(p.day)}</text>
+              </g>
+            `
+              )
+              .join('')}
+          </svg>
+        </div>
+      `;
+    }
+
+    function buildLineChartSvg(items, heightClass = 'h-44') {
+      const safeItems = items.length ? items : [{ label: 'T1', pct: 0 }];
+      const w = 360;
+      const h = 150;
+      const padX = 24;
+      const padTop = 16;
+      const padBot = 24;
+      const plotW = w - padX * 2;
+      const plotH = h - padTop - padBot;
+
+      const pts = safeItems.map((d, i) => {
+        const x = safeItems.length === 1 ? w / 2 : padX + (i / (safeItems.length - 1)) * plotW;
+        const pct = Math.max(0, Math.min(100, Number(d.pct || 0)));
+        const y = padTop + plotH - (pct / 100) * plotH;
+        return { x, y, label: d.label, pct };
+      });
+
+      const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+
+      return `
+        <div class="${heightClass} w-full">
+          <svg viewBox="0 0 ${w} ${h}" class="w-full h-full overflow-visible">
+            <line x1="${padX}" y1="${padTop}" x2="${w - padX}" y2="${padTop}" stroke="#DCD8CE" stroke-dasharray="3 3" />
+            <line x1="${padX}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${w - padX}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="#DCD8CE" stroke-dasharray="3 3" />
+            <line x1="${padX}" y1="${padTop + plotH}" x2="${w - padX}" y2="${padTop + plotH}" stroke="#C7C2B6" />
+            <path d="${linePath}" fill="none" stroke="#141414" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts
+              .map(
+                (p) => `
+              <g>
+                <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#141414" />
+                <text x="${p.x.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="middle" fill="#141414" font-size="9" font-weight="800">${p.pct}%</text>
+                <text x="${p.x.toFixed(1)}" y="${h - 4}" text-anchor="middle" fill="#141414" font-size="10" font-weight="700">${escapeHtml(p.label)}</text>
+              </g>
+            `
+              )
+              .join('')}
+          </svg>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 4. HTML RENDERERS
+    // =========================================================================
+
+    function renderToastOnly() {
+      const slot = document.getElementById('toast-slot');
+      if (!slot) return;
+      slot.innerHTML = state.toast
+        ? `
+          <div class="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#141414] text-white text-xs font-medium shadow-xl flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-[#F6DF78]"></span>
+            <span>${escapeHtml(state.toast)}</span>
+          </div>
+        `
+        : '';
+    }
+
+    function renderSupabaseModal() {
+      if (!state.showSupabaseModal) return '';
+      return `
+        <div id="supabase-modal-backdrop" class="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div id="supabase-modal-card" class="w-full max-w-2xl bg-[#FAF9F5] border border-[#E2DFD7] rounded-[28px] p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto custom-scroll">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-lg font-bold text-[#141414]">Supabase Connector & RLS Schema</h3>
+                <p class="text-xs text-[#6E6D68]">Configure project credentials or copy PostgreSQL Row Level Security SQL</p>
+              </div>
+              <button type="button" data-action="close-supabase-modal" class="px-3 py-1 rounded-full bg-[#EFECE6] text-xs font-bold cursor-pointer">
+                Close ✕
+              </button>
+            </div>
+            ${renderSupabaseConnectorGrid()}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSupabaseConnectorGrid() {
+      const connectedBadge = state.supabaseConfig.connected
+        ? '<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#B4C488] text-[#141414]">Configured</span>'
+        : '<span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF9F5] text-[#6E6D68]">Local Isolated</span>';
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <form id="supabase-config-form" class="p-5 rounded-[24px] bg-[#EFECE6] space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-bold text-[#141414]">Project Credentials</span>
+              ${connectedBadge}
+            </div>
+            <input
+              id="sb-url-input"
+              type="url"
+              value="${escapeHtml(state.supabaseConfig.url)}"
+              placeholder="https://your-project.supabase.co"
+              class="w-full bg-[#FAF9F5] rounded-2xl px-4 py-2.5 text-xs outline-none"
+            />
+            <input
+              id="sb-key-input"
+              type="password"
+              value="${escapeHtml(state.supabaseConfig.anonKey)}"
+              placeholder="Supabase Anon Public Key"
+              class="w-full bg-[#FAF9F5] rounded-2xl px-4 py-2.5 text-xs outline-none"
+            />
+            <button type="submit" class="px-5 py-2.5 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+              Save Credentials
+            </button>
+          </form>
+
+          <div class="p-5 rounded-[24px] bg-[#141414] text-white space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-[#F6DF78]">PostgreSQL + RLS + Storage SQL</span>
+              <button type="button" data-action="copy-sql" class="px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer">
+                ${state.copiedSql ? 'Copied ✓' : 'Copy SQL'}
+              </button>
+            </div>
+            <pre class="text-[10px] font-mono text-neutral-300 max-h-56 overflow-auto custom-scroll">${escapeHtml(SUPABASE_SQL_SCHEMA)}</pre>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAuthScreen() {
+      const heading =
+        state.authMode === 'signin'
+          ? 'Welcome back to VARAD HUB'
+          : state.authMode === 'signup'
+          ? 'Create your personal account'
+          : 'Reset your password';
+
+      const subheading =
+        state.authMode === 'signin'
+          ? 'Sign in to open your protected workspace.'
+          : state.authMode === 'signup'
+          ? 'Start with your own isolated notebooks, CA tracker, and studio.'
+          : 'Enter your account email to receive a reset link.';
+
+      const submitLabel =
+        state.authMode === 'signin'
+          ? 'Sign In →'
+          : state.authMode === 'signup'
+          ? 'Create Account →'
+          : 'Send Reset Link →';
+
+      return `
+        <div class="min-h-screen bg-[#EFECE6] text-[#141414] flex items-center justify-center p-3 sm:p-8">
+          <div class="w-full max-w-5xl bg-[#FAF9F5] border border-[#E2DFD7] rounded-[32px] p-3 sm:p-4 shadow-xl grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-5 bg-[#141414] text-white rounded-[24px] p-7 sm:p-9 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-full bg-[#F3C2DF] text-[#141414] flex items-center justify-center font-extrabold text-base">
+                    V
+                  </div>
+                  <div>
+                    <div class="text-lg font-bold tracking-tight">VARAD HUB</div>
+                    <div class="text-xs text-neutral-400">Everything you need. One place.</div>
+                  </div>
+                </div>
+                <button type="button" data-action="open-supabase-modal" class="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[#F6DF78] text-[11px] font-bold cursor-pointer">
+                  Supabase / RLS
+                </button>
+              </div>
+
+              <div class="my-8 space-y-4">
+                <h1 class="text-3xl font-bold leading-tight">
+                  Focus deeply. Sketch freely. Direct your vision.
+                </h1>
+                <p class="text-sm text-neutral-400 leading-relaxed">
+                  Personal workspace OS with pressure-sensitive Digital Pen notes, CA Foundation tracking, and Film Studio tools.
+                </p>
+                <div class="grid grid-cols-2 gap-2.5 pt-1">
+                  <div class="p-3.5 rounded-2xl bg-[#F6DF78] text-[#141414]">
+                    <div class="text-xs font-extrabold">Digital Pen Studio</div>
+                    <div class="text-[11px] opacity-80">Pressure & Palm Reject</div>
+                  </div>
+                  <div class="p-3.5 rounded-2xl bg-[#F3C2DF] text-[#141414]">
+                    <div class="text-xs font-extrabold">CA Space & Film</div>
+                    <div class="text-[11px] opacity-80">Independent Modules</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="text-xs text-neutral-500 flex items-center justify-between">
+                <span>VARAD HUB OS</span>
+                <span>User-Isolated State</span>
+              </div>
+            </div>
+
+            <div class="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center">
+              <div class="max-w-md w-full mx-auto space-y-5">
+                <div>
+                  <h2 class="text-2xl sm:text-3xl font-bold text-[#141414]">${heading}</h2>
+                  <p class="text-sm text-[#6E6D68] mt-1">${subheading}</p>
+                </div>
+
+                ${
+                  state.authFeedback
+                    ? `
+                  <div class="p-3.5 rounded-2xl text-xs font-medium ${
+                    state.authFeedback.type === 'error' ? 'bg-red-100 text-red-900' : 'bg-[#B4C488]/50 text-[#141414]'
+                  }">
+                    ${escapeHtml(state.authFeedback.text)}
+                  </div>
+                `
+                    : ''
+                }
+
+                <form id="auth-form" class="space-y-4">
+                  ${
+                    state.authMode === 'signup'
+                      ? `
+                    <div>
+                      <label class="block text-xs font-semibold text-[#141414] mb-1">Your Name</label>
+                      <input
+                        id="auth-name"
+                        type="text"
+                        value="${escapeHtml(state.authName)}"
+                        placeholder="Varad"
+                        class="w-full bg-[#EFECE6] border border-[#E2DFD7] focus:border-[#141414] rounded-2xl px-4 py-3 text-sm outline-none"
+                        required
+                      />
+                    </div>
+                  `
+                      : ''
+                  }
+
+                  <div>
+                    <label class="block text-xs font-semibold text-[#141414] mb-1">Email Address</label>
+                    <input
+                      id="auth-email"
+                      type="email"
+                      value="${escapeHtml(state.authEmail)}"
+                      placeholder="varad@hub.app"
+                      class="w-full bg-[#EFECE6] border border-[#E2DFD7] focus:border-[#141414] rounded-2xl px-4 py-3 text-sm outline-none"
+                      required
+                    />
+                  </div>
+
+                  ${
+                    state.authMode !== 'forgot'
+                      ? `
+                    <div>
+                      <div class="flex items-center justify-between mb-1">
+                        <label class="text-xs font-semibold text-[#141414]">Password</label>
+                        ${
+                          state.authMode === 'signin'
+                            ? `<button type="button" data-action="auth-mode-forgot" class="text-xs text-[#6E6D68] hover:text-[#141414] underline cursor-pointer">Forgot password?</button>`
+                            : ''
+                        }
+                      </div>
+                      <input
+                        id="auth-password"
+                        type="password"
+                        value="${escapeHtml(state.authPassword)}"
+                        placeholder="••••••••"
+                        class="w-full bg-[#EFECE6] border border-[#E2DFD7] focus:border-[#141414] rounded-2xl px-4 py-3 text-sm outline-none"
+                        required
+                      />
+                    </div>
+                  `
+                      : ''
+                  }
+
+                  <button type="submit" class="w-full py-3.5 rounded-full bg-[#141414] hover:bg-neutral-800 text-white font-semibold text-sm transition cursor-pointer">
+                    ${submitLabel}
+                  </button>
+                </form>
+
+                ${
+                  state.authMode !== 'forgot'
+                    ? `
+                  <button type="button" data-action="google-signin" class="w-full py-3 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] border border-[#DCD8CE] text-[#141414] font-semibold text-sm flex items-center justify-center gap-2.5 transition cursor-pointer">
+                    <span class="w-5 h-5 rounded-full bg-white flex items-center justify-center text-xs font-bold">G</span>
+                    <span>Continue with Google</span>
+                  </button>
+                `
+                    : ''
+                }
+
+                <div class="text-center text-xs text-[#6E6D68]">
+                  ${
+                    state.authMode === 'signin'
+                      ? `New to VARAD HUB? <button type="button" data-action="auth-mode-signup" class="font-bold text-[#141414] underline cursor-pointer">Sign up</button>`
+                      : `Already have an account? <button type="button" data-action="auth-mode-signin" class="font-bold text-[#141414] underline cursor-pointer">Sign in</button>`
+                  }
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDashboardView(metrics) {
+      const istHour = Number(
+        new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(state.now)
+      );
+      const greeting = istHour < 12 ? 'Good morning' : istHour < 17 ? 'Good afternoon' : 'Good evening';
+
+      const queueItems = [
+        ...state.data.caChapters.slice(0, 3).map((ch) => ({
+          id: ch.id,
+          kind: 'CA Chapter',
+          icon: '📘',
+          title: ch.title,
+          subtitle: `${ch.subject} • ${ch.hoursLogged}h logged`,
+          pill: ch.status,
+          badgeBg: '#F3C2DF',
+          code: `CA-0${ch.chapterNo}`,
+          detailA: 'Revisions',
+          valA: `${ch.revisions} / 3`,
+          detailB: 'Study Notes',
+          valB: ch.notes || 'Active revision unit',
+          targetNav: 'ca_space',
+          targetLabel: 'Open CA Space',
+        })),
+        ...state.data.filmScenes.slice(0, 2).map((sc) => ({
+          id: sc.id,
+          kind: 'Film Scene',
+          icon: '🎞',
+          title: `Scene ${sc.sceneNumber}: ${sc.title}`,
+          subtitle: `${sc.location} (${sc.timeOfDay})`,
+          pill: sc.status,
+          badgeBg: '#B6D3EE',
+          code: `SC-${sc.sceneNumber}`,
+          detailA: 'Cast',
+          valA: sc.characters,
+          detailB: 'Props & Wardrobe',
+          valB: sc.propsAndCostumes || 'Standard kit',
+          targetNav: 'film_studio',
+          targetLabel: 'Open Film Studio',
+        })),
+      ];
+
+      const activeQueueItem = queueItems.find((q) => q.id === state.selectedQueueId) || queueItems[0];
+      const upcomingTasks = state.data.tasks.filter((t) => !t.completed);
+      const mockAvg = metrics.mockTrend.length
+        ? Math.round(metrics.mockTrend.reduce((a, b) => a + b.pct, 0) / metrics.mockTrend.length)
+        : 0;
+      const mockBest = metrics.mockTrend.length ? Math.max(...metrics.mockTrend.map((m) => m.pct)) : 0;
+
+      return `
+        <div class="space-y-5 flex-1">
+          <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div>
+              <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[#141414]">
+                ${escapeHtml(greeting)}, ${escapeHtml(state.currentUser.name)}
+              </h1>
+              <p class="text-xs sm:text-sm text-[#6E6D68] mt-1">
+                ${escapeHtml(formatISTDateLong(state.now))} • ${escapeHtml(formatISTFullClock(state.now))} IST • ${metrics.openTasks} open task(s)
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" data-nav="ca_space" class="px-3.5 py-1.5 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] text-xs font-bold text-[#141414] cursor-pointer">
+                + Log Study
+              </button>
+              <button type="button" data-nav="film_studio" class="px-3.5 py-1.5 rounded-full bg-[#141414] hover:bg-neutral-800 text-white text-xs font-bold cursor-pointer">
+                + Film Scene
+              </button>
+            </div>
+          </div>
+
+          <!-- 2x2 PASTEL BENTO GRID -->
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div data-nav="ca_space" class="md:col-span-5 relative overflow-hidden rounded-[26px] bg-[#F6DF78] p-5 text-[#141414] cursor-pointer hover:brightness-[0.99] transition">
+              <div class="pointer-events-none select-none absolute -right-3 -top-6 text-[128px] font-black leading-none text-[#E6CD5C] opacity-80">+</div>
+              <div class="relative z-10">
+                <div class="text-base font-bold">CA Study Hours:</div>
+                <div class="grid grid-cols-3 gap-2 mt-2.5">
+                  <div>
+                    <div class="text-lg font-extrabold">${metrics.totalStudyHours} hrs</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Logged</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${state.data.caChapters.length} ch</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Chapters</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${metrics.syllabusCompletion}%</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Readiness</div>
+                  </div>
+                </div>
+                ${buildBarChartSvg(metrics.subjectStats, 'h-28 mt-2')}
+              </div>
+            </div>
+
+            <div data-nav="ca_space" class="md:col-span-7 relative overflow-hidden rounded-[26px] bg-[#F3C2DF] p-5 text-[#141414] cursor-pointer hover:brightness-[0.99] transition">
+              <svg viewBox="0 0 100 100" class="pointer-events-none absolute right-3 top-3 w-32 h-32 fill-[#E5AECE] opacity-75">
+                <path d="M50 85 C20 62 10 42 25 25 C36 13 50 24 50 32 C50 24 64 13 75 25 C90 42 80 62 50 85 Z" />
+              </svg>
+              <div class="relative z-10">
+                <div class="text-base font-bold">Weekly Focus & Mock Trend:</div>
+                <div class="flex flex-wrap gap-6 mt-2.5">
+                  <div>
+                    <div class="text-lg font-extrabold">${mockAvg}%</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Mock Avg</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${state.data.caMockTests.length} tests</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Completed</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${mockBest}%</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-70">Best Score</div>
+                  </div>
+                </div>
+                ${buildAreaChartSvg(WEEKLY_FOCUS, 'h-28 mt-2')}
+              </div>
+            </div>
+
+            <div data-nav="productivity" class="md:col-span-5 relative overflow-hidden rounded-[26px] bg-[#B4C488] p-5 text-[#141414] cursor-pointer hover:brightness-[0.99] transition">
+              <svg viewBox="0 0 100 100" class="pointer-events-none absolute right-2 bottom-2 w-28 h-28 fill-[#9FB26F] opacity-75">
+                <polygon points="10,15 90,15 50,88" />
+              </svg>
+              <div class="relative z-10 space-y-2">
+                <div class="text-base font-bold">Upcoming Tasks & Syllabus:</div>
+                <div class="space-y-1.5">
+                  ${
+                    upcomingTasks.length
+                      ? upcomingTasks
+                          .slice(0, 3)
+                          .map((tk) => `<div class="text-xs font-semibold text-[#141414] truncate">• ${escapeHtml(tk.title)}</div>`)
+                          .join('')
+                      : '<div class="text-xs font-semibold text-[#141414]">All tasks completed!</div>'
+                  }
+                </div>
+              </div>
+            </div>
+
+            <div data-nav="film_studio" class="md:col-span-7 relative overflow-hidden rounded-[26px] bg-[#B6D3EE] p-5 text-[#141414] cursor-pointer hover:brightness-[0.99] transition">
+              <svg viewBox="0 0 100 100" class="pointer-events-none absolute right-2 bottom-1 w-28 h-28 fill-[#9DC0E2] opacity-80">
+                <polygon points="50,5 62,34 94,30 70,52 86,82 55,66 32,90 36,58 8,42 38,34" />
+              </svg>
+              <div class="relative z-10">
+                <div class="text-base font-bold">Creative Projects & Digital Pen:</div>
+                <div class="grid grid-cols-3 gap-2 mt-3">
+                  <div>
+                    <div class="text-lg font-extrabold">${state.data.filmProjects.length} films</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-75">Active Slate</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${state.data.filmScenes.length} scenes</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-75">Breakdown</div>
+                  </div>
+                  <div>
+                    <div class="text-lg font-extrabold">${metrics.totalPenPages} pages</div>
+                    <div class="text-[10px] font-semibold uppercase opacity-75">Pen Canvas</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- QUEUE + DETAIL + RECENT ACTIVITY -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
+            <div class="lg:col-span-6 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h2 class="text-base font-bold text-[#141414]">Study & Film Queue</h2>
+                <span class="px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-semibold">Active</span>
+              </div>
+
+              <div class="space-y-2">
+                ${queueItems
+                  .map((item) => {
+                    const isSel = activeQueueItem && activeQueueItem.id === item.id;
+                    return `
+                      <div data-select-queue="${escapeHtml(item.id)}" style="background-color: ${isSel ? '#F3C2DF' : '#EFECE6'}" class="p-3 rounded-2xl flex items-center justify-between gap-3 cursor-pointer transition hover:brightness-[0.98]">
+                        <div class="flex items-center gap-3 min-w-0">
+                          <span style="background-color: ${isSel ? '#FAF9F5' : item.badgeBg}" class="w-9 h-9 rounded-full flex items-center justify-center text-sm shrink-0">
+                            ${item.icon}
+                          </span>
+                          <div class="min-w-0">
+                            <div class="text-xs font-bold text-[#141414] truncate">${escapeHtml(item.title)}</div>
+                            <div class="text-[11px] text-[#575651] truncate">${escapeHtml(item.subtitle)}</div>
+                          </div>
+                        </div>
+                        <span class="px-2.5 py-1 rounded-full bg-white/85 text-[10px] font-bold text-[#141414] shrink-0">
+                          ${escapeHtml(item.pill)}
+                        </span>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            ${
+              activeQueueItem
+                ? `
+              <div class="lg:col-span-6 flex flex-col">
+                <h2 class="text-base font-bold text-[#141414] mb-2.5">Selected Item & Recent Activity</h2>
+                <div class="flex-1 rounded-[26px] bg-[#F3C2DF] p-5 flex flex-col justify-between space-y-4">
+                  <div class="space-y-3">
+                    <div class="flex items-start justify-between gap-2">
+                      <div>
+                        <div class="text-sm font-extrabold text-[#141414]">${escapeHtml(activeQueueItem.title)}</div>
+                        <div class="text-xs text-[#4A4945]">${escapeHtml(activeQueueItem.subtitle)}</div>
+                      </div>
+                      <span class="px-2.5 py-1 rounded-full bg-white text-[10px] font-bold text-[#141414]">
+                        ${escapeHtml(activeQueueItem.code)}
+                      </span>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <div class="text-[11px] font-semibold text-[#575651]">${escapeHtml(activeQueueItem.detailA)}</div>
+                        <div class="font-bold text-[#141414]">${escapeHtml(activeQueueItem.valA)}</div>
+                      </div>
+                      <div>
+                        <div class="text-[11px] font-semibold text-[#575651]">${escapeHtml(activeQueueItem.detailB)}</div>
+                        <div class="font-bold text-[#141414] truncate">${escapeHtml(activeQueueItem.valB)}</div>
+                      </div>
+                    </div>
+
+                    <div class="pt-2 border-t border-[#141414]/15 space-y-1.5">
+                      <div class="text-[11px] font-bold text-[#141414]">Recent Activities</div>
+                      ${state.data.activities
+                        .slice(0, 3)
+                        .map(
+                          (act) => `
+                        <div class="text-[11px] text-[#2B2A27] flex items-center justify-between gap-2">
+                          <span class="truncate">• ${escapeHtml(act.action)}</span>
+                          <span class="text-[10px] font-semibold shrink-0 opacity-75">${escapeHtml(act.timestamp)}</span>
+                        </div>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+
+                  <div class="flex gap-2">
+                    <button type="button" data-nav="${activeQueueItem.targetNav}" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-semibold hover:bg-neutral-800 transition cursor-pointer">
+                      ${escapeHtml(activeQueueItem.targetLabel)}
+                    </button>
+                    <button type="button" data-nav="pen_studio" class="px-4 py-2 rounded-full bg-white/85 hover:bg-white text-[#141414] text-xs font-semibold transition cursor-pointer">
+                      Write with Stylus
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPenStudioView() {
+      const activeNotebook = state.data.notebooks.find((n) => n.id === state.penNotebookId) || state.data.notebooks[0];
+      if (activeNotebook && state.penNotebookId !== activeNotebook.id) {
+        state.penNotebookId = activeNotebook.id;
+      }
+      const activePage = activeNotebook?.pages[state.penPageIdx] || activeNotebook?.pages[0];
+      const tpl = activePage?.template || 'ruled';
+
+      const colorSwatches =
+        state.penTool === 'highlighter'
+          ? HIGHLIGHTER_COLORS.map(
+              (c) => `
+            <button type="button" data-pen-hl="${c.value}" title="${c.name}" style="background-color: ${c.value}" class="w-6 h-6 rounded-full border-2 cursor-pointer ${
+                state.penHighlighterColor === c.value ? 'border-white scale-110' : 'border-transparent'
+              }"></button>
+          `
+            ).join('')
+          : PEN_COLORS.map(
+              (c) => `
+            <button type="button" data-pen-ink="${c.value}" title="${c.name}" style="background-color: ${c.value}" class="w-6 h-6 rounded-full border-2 cursor-pointer ${
+                state.penInkColor === c.value ? 'border-[#F6DF78] scale-110' : 'border-white/30'
+              }"></button>
+          `
+            ).join('');
+
+      let templateOverlay = '';
+      if (tpl === 'ruled') {
+        templateOverlay = `<div class="absolute inset-0 pointer-events-none" style="background-image: repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, #E2DFD7 32px)"></div>`;
+      } else if (tpl === 'grid') {
+        templateOverlay = `<div class="absolute inset-0 pointer-events-none" style="background-image: linear-gradient(to right, #E4E1D8 1px, transparent 1px), linear-gradient(to bottom, #E4E1D8 1px, transparent 1px); background-size: 28px 28px"></div>`;
+      } else if (tpl === 'dots') {
+        templateOverlay = `<div class="absolute inset-0 pointer-events-none" style="background-image: radial-gradient(#C7C2B6 1.4px, transparent 1.4px); background-size: 24px 24px"></div>`;
+      } else if (tpl === 'storyboard') {
+        templateOverlay = `
+          <div class="absolute inset-0 pointer-events-none p-6 grid grid-cols-2 gap-6">
+            ${[1, 2, 3, 4]
+              .map(
+                (frame) => `
+              <div class="border-2 border-dashed border-[#C7C2B6] rounded-2xl p-3 flex flex-col justify-between">
+                <span class="text-[10px] font-mono font-bold text-[#8A8882]">FRAME 0${frame} // 2.39:1</span>
+                <span class="text-[10px] font-mono text-[#8A8882] border-t border-[#E2DFD7] pt-1">ACTION / DIALOGUE:</span>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="space-y-4">
+          <div class="rounded-[26px] bg-[#F6DF78] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-[#141414] text-white text-[11px] font-bold mb-1">
+                <span class="text-[#F6DF78]">✒</span>
+                <span>DIGITAL PEN STUDIO</span>
+              </div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-[#141414]">
+                Digital Pen Notes, T-Accounts & Storyboards
+              </h1>
+              <p id="pen-stylus-readout" class="text-xs text-[#3F3E3A] mt-0.5">${escapeHtml(state.penStylusReadout)}</p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" data-action="toggle-palm-rejection" class="px-3.5 py-2 rounded-full text-xs font-bold border transition cursor-pointer ${
+                state.penPalmRejection
+                  ? 'bg-[#141414] text-[#F6DF78] border-[#141414]'
+                  : 'bg-white/85 text-[#141414] border-[#141414]/20'
+              }">
+                ${state.penPalmRejection ? '✋ Pen Only (Palm Reject ON)' : '✋ Touch + Pen'}
+              </button>
+
+              <button type="button" data-action="pen-save-vault" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-semibold hover:bg-neutral-800 cursor-pointer">
+                Save to Vault
+              </button>
+
+              <button type="button" data-action="pen-download-png" class="px-3.5 py-2 rounded-full bg-white/85 hover:bg-white text-[#141414] text-xs font-bold cursor-pointer">
+                ↓ PNG
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div class="xl:col-span-3 space-y-4">
+              <form id="pen-new-notebook-form" class="p-4 rounded-[24px] bg-[#EFECE6] space-y-2.5">
+                <div class="text-xs font-bold text-[#141414]">New Notebook</div>
+                <input id="pen-nb-title" type="text" placeholder="Notebook title..." class="w-full bg-[#FAF9F5] border border-[#DCD8CE] rounded-xl px-3 py-2 text-xs outline-none" required />
+                <div class="flex gap-2">
+                  <select id="pen-nb-cat" class="flex-1 bg-[#FAF9F5] border border-[#DCD8CE] rounded-xl px-2.5 py-2 text-xs outline-none">
+                    <option value="CA Foundation">CA Foundation</option>
+                    <option value="Film Storyboards">Film Storyboards</option>
+                    <option value="Personal">Personal</option>
+                  </select>
+                  <button type="submit" class="px-3.5 py-2 rounded-xl bg-[#141414] text-white text-xs font-bold cursor-pointer">
+                    + Add
+                  </button>
+                </div>
+              </form>
+
+              <div class="p-4 rounded-[24px] bg-[#EFECE6] space-y-2">
+                <div class="text-xs font-bold text-[#141414] mb-1">Notebooks (${state.data.notebooks.length})</div>
+                ${state.data.notebooks
+                  .map((nb) => {
+                    const isSel = activeNotebook && nb.id === activeNotebook.id;
+                    return `
+                      <div data-select-nb="${escapeHtml(nb.id)}" class="p-3 rounded-2xl cursor-pointer transition ${
+                      isSel ? 'bg-[#141414] text-white' : 'bg-[#FAF9F5] text-[#141414] hover:bg-white'
+                    }">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-xs font-bold truncate">${escapeHtml(nb.title)}</span>
+                          ${
+                            state.data.notebooks.length > 1
+                              ? `<button type="button" data-del-nb="${escapeHtml(nb.id)}" class="opacity-60 hover:opacity-100 text-xs cursor-pointer">✕</button>`
+                              : ''
+                          }
+                        </div>
+                        <div class="text-[10px] mt-1 ${isSel ? 'text-[#F3C2DF]' : 'text-[#6E6D68]'}">
+                          ${escapeHtml(nb.category)} • ${nb.pages.length} Page(s)
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="xl:col-span-9 space-y-3">
+              <div class="p-3 rounded-[24px] bg-[#141414] text-white flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-1.5">
+                  ${[
+                    { id: 'fountain', label: 'Pressure Pen' },
+                    { id: 'fineliner', label: 'Fine Liner' },
+                    { id: 'highlighter', label: 'Highlighter' },
+                    { id: 'text', label: 'Text' },
+                    { id: 'eraser', label: 'Eraser' },
+                  ]
+                    .map(
+                      (t) => `
+                    <button type="button" data-pen-tool="${t.id}" class="px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        state.penTool === t.id ? 'bg-[#F3C2DF] text-[#141414]' : 'bg-white/10 text-neutral-300 hover:text-white'
+                      }">${t.label}</button>
+                  `
+                    )
+                    .join('')}
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  ${colorSwatches}
+                  <input id="pen-stroke-range" type="range" min="1" max="12" value="${state.penStrokeSize}" class="w-20 accent-[#F3C2DF] ml-1 cursor-pointer" title="Stroke Thickness" />
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <button type="button" data-action="pen-undo" class="px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs cursor-pointer">↶</button>
+                  <button type="button" data-action="pen-redo" class="px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs cursor-pointer">↷</button>
+                  <button type="button" data-action="pen-clear" class="px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/35 text-red-200 text-xs font-semibold cursor-pointer">
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div class="flex items-center gap-1.5 overflow-x-auto">
+                  ${(activeNotebook?.pages || [])
+                    .map(
+                      (pg, idx) => `
+                    <button type="button" data-pen-page="${idx}" class="px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        state.penPageIdx === idx ? 'bg-[#141414] text-white' : 'bg-[#EFECE6] text-[#575651] hover:text-[#141414]'
+                      }">${escapeHtml(pg.title)}</button>
+                  `
+                    )
+                    .join('')}
+                  <button type="button" data-action="pen-add-page" class="px-3 py-1.5 rounded-full bg-[#B4C488] text-[#141414] text-xs font-bold cursor-pointer">
+                    + Page
+                  </button>
+                </div>
+
+                <div class="flex items-center gap-1 bg-[#EFECE6] p-1 rounded-full">
+                  ${[
+                    { id: 'blank', label: 'Blank' },
+                    { id: 'ruled', label: 'Ruled' },
+                    { id: 'dots', label: 'Dots' },
+                    { id: 'grid', label: 'CA Grid' },
+                    { id: 'storyboard', label: '2.39:1 Storyboard' },
+                  ]
+                    .map(
+                      (p) => `
+                    <button type="button" data-pen-tpl="${p.id}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                        tpl === p.id ? 'bg-[#141414] text-white' : 'text-[#575651] hover:text-[#141414]'
+                      }">${p.label}</button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <div id="pen-canvas-wrap" class="relative w-full h-[520px] sm:h-[570px] rounded-[28px] border-2 border-[#DCD8CE] bg-[#FAF9F5] overflow-hidden shadow-inner select-none">
+                ${templateOverlay}
+                ${
+                  state.penTextPos
+                    ? `
+                  <form id="pen-text-form" style="left: ${Math.min(state.penTextPos.x, 260)}px; top: ${Math.min(state.penTextPos.y, 440)}px" class="absolute z-20 bg-[#141414] p-2 rounded-2xl flex items-center gap-1.5 shadow-xl">
+                    <input id="pen-text-input" type="text" value="${escapeHtml(state.penTextVal)}" placeholder="Add annotation..." class="bg-white/10 text-white text-xs px-2.5 py-1.5 rounded-xl outline-none" />
+                    <button type="submit" class="px-2.5 py-1.5 rounded-xl bg-[#F3C2DF] text-[#141414] text-xs font-bold cursor-pointer">Add</button>
+                    <button type="button" data-action="pen-cancel-text" class="text-white/60 hover:text-white px-1 cursor-pointer">✕</button>
+                  </form>
+                `
+                    : ''
+                }
+                <canvas id="pen-canvas" style="touch-action: none" class="relative z-10 w-full h-full cursor-crosshair block"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCASpaceView(metrics) {
+      const pastelAccents = ['#F6DF78', '#F3C2DF', '#B4C488', '#B6D3EE'];
+      const visibleChapters = state.data.caChapters.filter(
+        (c) => state.caSubjectFilter === 'All' || c.subject === state.caSubjectFilter
+      );
+      const caFiles = state.data.files.filter((f) => f.workspace === 'CA Space');
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-2xl font-bold text-[#141414]">CA Space — CA Foundation Workspace</h1>
+              <p class="text-xs text-[#6E6D68]">Accounting • Business Laws • Quantitative Aptitude • Business Economics</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" data-action="trigger-ca-file" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+                ↑ Upload PDF / Material
+              </button>
+              <input id="ca-file-input" type="file" class="hidden" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            ${metrics.subjectStats
+              .map(
+                (st, idx) => `
+              <div data-ca-filter="${escapeHtml(st.full)}" style="background-color: ${pastelAccents[idx % 4]}" class="p-4 rounded-[24px] cursor-pointer transition ${
+                  state.caSubjectFilter === st.full ? 'ring-2 ring-[#141414]' : ''
+                }">
+                <div class="text-xs font-bold text-[#141414]">${escapeHtml(st.full)}</div>
+                <div class="flex items-baseline justify-between mt-2">
+                  <span class="text-2xl font-extrabold text-[#141414]">${st.pct}%</span>
+                  <span class="text-xs font-semibold text-[#141414]/80">${st.hours} hrs</span>
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="p-5 rounded-[26px] bg-[#EFECE6]">
+              <div class="text-sm font-bold text-[#141414] mb-1">Subject Completion (%)</div>
+              ${buildBarChartSvg(metrics.subjectStats, 'h-44')}
+            </div>
+            <div class="p-5 rounded-[26px] bg-[#EFECE6]">
+              <div class="text-sm font-bold text-[#141414] mb-1">Mock Test Score Trend (%)</div>
+              ${buildLineChartSvg(metrics.mockTrend, 'h-44')}
+            </div>
+          </div>
+
+          <form id="ca-add-chapter-form" class="p-4 rounded-[24px] bg-[#EFECE6] grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <select id="ca-ch-subject" class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs font-semibold outline-none">
+              ${CA_SUBJECTS.map((s) => `<option value="${s}">${s}</option>`).join('')}
+            </select>
+            <input id="ca-ch-title" type="text" placeholder="Chapter title..." class="sm:col-span-4 bg-[#FAF9F5] rounded-2xl px-4 py-2.5 text-xs outline-none" required />
+            <input id="ca-ch-notes" type="text" placeholder="Key formulas / sections note..." class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-4 py-2.5 text-xs outline-none" />
+            <button type="submit" class="sm:col-span-2 py-2.5 px-4 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+              + Chapter
+            </button>
+          </form>
+
+          <div class="space-y-2">
+            ${
+              visibleChapters.length
+                ? visibleChapters
+                    .map(
+                      (ch) => `
+                  <div class="p-4 rounded-2xl bg-[#EFECE6] flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div class="space-y-1">
+                      <span class="px-2.5 py-0.5 rounded-full bg-white text-[10px] font-bold text-[#141414]">
+                        ${escapeHtml(ch.subject)} • Ch ${ch.chapterNo}
+                      </span>
+                      <div class="text-sm font-bold text-[#141414]">${escapeHtml(ch.title)}</div>
+                      ${ch.notes ? `<div class="text-xs text-[#575651]">${escapeHtml(ch.notes)}</div>` : ''}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                      <div class="flex items-center gap-1.5 bg-[#FAF9F5] px-3 py-1 rounded-full text-xs font-bold">
+                        <button type="button" data-ch-hr-dec="${ch.id}" class="cursor-pointer">-</button>
+                        <span>${ch.hoursLogged}h</span>
+                        <button type="button" data-ch-hr-inc="${ch.id}" class="cursor-pointer">+</button>
+                      </div>
+
+                      <button type="button" data-ch-rev="${ch.id}" class="px-3 py-1 rounded-full bg-[#B4C488] text-[#141414] text-xs font-bold cursor-pointer">
+                        Rev ${ch.revisions}/3
+                      </button>
+
+                      <button type="button" data-ch-status="${ch.id}" class="px-3 py-1 rounded-full bg-[#141414] text-white text-xs font-semibold cursor-pointer">
+                        ${escapeHtml(ch.status)}
+                      </button>
+                    </div>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="p-6 rounded-2xl bg-[#EFECE6] text-center text-xs text-[#6E6D68]">No chapters match this filter.</div>'
+            }
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-6 p-5 rounded-[26px] bg-[#EFECE6] space-y-3">
+              <h3 class="text-sm font-bold text-[#141414]">CA Daily Study Schedule</h3>
+              <form id="ca-schedule-form" class="flex flex-wrap gap-2">
+                <input id="ca-sch-slot" type="text" value="14:00 - 15:30" class="w-28 bg-[#FAF9F5] rounded-xl px-2.5 py-2 text-xs outline-none" />
+                <select id="ca-sch-subj" class="bg-[#FAF9F5] rounded-xl px-2.5 py-2 text-xs font-semibold outline-none">
+                  ${CA_SUBJECTS.map((s) => `<option value="${s}">${s}</option>`).join('')}
+                </select>
+                <input id="ca-sch-topic" type="text" placeholder="Topic to cover..." class="flex-1 min-w-[130px] bg-[#FAF9F5] rounded-xl px-3 py-2 text-xs outline-none" />
+                <button type="submit" class="px-3.5 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">Add</button>
+              </form>
+              <div class="space-y-2">
+                ${state.data.caSchedule
+                  .map(
+                    (blk) => `
+                  <div data-ca-sched-toggle="${blk.id}" class="p-3 rounded-2xl bg-[#FAF9F5] flex items-center justify-between cursor-pointer">
+                    <div>
+                      <div class="text-xs font-bold ${blk.done ? 'line-through opacity-60' : ''}">${blk.done ? '✓ ' : '○ '}${escapeHtml(blk.topic)}</div>
+                      <div class="text-[10px] text-[#6E6D68]">${escapeHtml(blk.subject)} • ${escapeHtml(blk.timeSlot)}</div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="lg:col-span-6 p-5 rounded-[26px] bg-[#F3C2DF] space-y-3">
+              <h3 class="text-sm font-bold text-[#141414]">Mock Test Tracker</h3>
+              <form id="ca-mock-form" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select id="ca-mock-subj" class="bg-white/90 rounded-xl px-3 py-2 text-xs font-semibold outline-none">
+                  ${CA_SUBJECTS.map((s) => `<option value="${s}">${s}</option>`).join('')}
+                </select>
+                <input id="ca-mock-score" type="number" placeholder="Score / 100" class="bg-white/90 rounded-xl px-3 py-2 text-xs outline-none" required />
+                <input id="ca-mock-title" type="text" placeholder="Test name (e.g., MTP 2)" class="bg-white/90 rounded-xl px-3 py-2 text-xs outline-none" required />
+                <input id="ca-mock-note" type="text" placeholder="Takeaway / error note..." class="bg-white/90 rounded-xl px-3 py-2 text-xs outline-none" />
+                <button type="submit" class="sm:col-span-2 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+                  Log Mock Score
+                </button>
+              </form>
+              <div class="space-y-2 max-h-48 overflow-y-auto custom-scroll">
+                ${state.data.caMockTests
+                  .map(
+                    (m) => `
+                  <div class="p-3 rounded-2xl bg-white/80 flex items-center justify-between gap-2">
+                    <div>
+                      <div class="text-xs font-bold">${escapeHtml(m.title)}</div>
+                      <div class="text-[10px] text-[#4A4945]">${escapeHtml(m.subject)} • ${escapeHtml(m.takeaways)}</div>
+                    </div>
+                    <span class="px-3 py-1 rounded-full bg-[#141414] text-white text-xs font-extrabold shrink-0">
+                      ${m.score}/${m.maxMarks}
+                    </span>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="p-4 rounded-[24px] bg-[#EFECE6] space-y-2">
+            <div class="text-xs font-bold text-[#141414]">CA Study Materials & Files (${caFiles.length})</div>
+            ${
+              caFiles.length
+                ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${caFiles
+                    .map(
+                      (f) => `
+                  <div class="p-3 rounded-2xl bg-[#FAF9F5] flex items-center justify-between">
+                    <div class="truncate text-xs font-semibold">${escapeHtml(f.name)}</div>
+                    <a href="${f.dataUrl}" download="${escapeHtml(f.name)}" class="px-2.5 py-1 rounded-full bg-[#141414] text-white text-[10px] font-bold">↓</a>
+                  </div>
+                `
+                    )
+                    .join('')}</div>`
+                : '<div class="text-xs text-[#6E6D68]">No CA files uploaded yet.</div>'
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFilmStudioView() {
+      const activeScript = state.data.screenplays[0];
+      const scenePipelineChart = SCENE_STATUSES.map((st) => ({
+        short: st,
+        pct: state.data.filmScenes.filter((s) => s.status === st).length * 25,
+      }));
+      const filteredMoodboard = state.data.moodboard.filter(
+        (m) => state.mbProjectFilter === 'ALL' || m.projectId === state.mbProjectFilter
+      );
+
+      let bodyHtml = '';
+
+      if (state.filmSubTab === 'story') {
+        bodyHtml = `
+          <div class="space-y-4">
+            <form id="film-story-form" class="p-4 rounded-[24px] bg-[#EFECE6] grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input id="st-title" type="text" placeholder="Story Title" class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" required />
+              <input id="st-genre" type="text" value="Neo-Noir Thriller" placeholder="Genre" class="sm:col-span-2 bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" />
+              <input id="st-logline" type="text" placeholder="Logline..." class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" required />
+              <input id="st-synopsis" type="text" placeholder="Brief synopsis..." class="sm:col-span-2 bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" />
+              <button type="submit" class="sm:col-span-2 py-2.5 px-4 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">+ Save Story</button>
+            </form>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${state.data.stories
+                .map(
+                  (st, idx) => `
+                <div style="background-color: ${idx % 2 === 0 ? '#B6D3EE' : '#F3C2DF'}" class="p-5 rounded-[26px] space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2.5 py-0.5 rounded-full bg-white/85 text-[10px] font-bold">${escapeHtml(st.genre)}</span>
+                    <select data-story-stage="${st.id}" class="bg-white/85 rounded-full px-2.5 py-0.5 text-[11px] font-bold outline-none">
+                      ${['Concept', 'Outlining', 'Drafting', 'Polishing', 'Pitch Ready']
+                        .map((sg) => `<option value="${sg}" ${st.stage === sg ? 'selected' : ''}>${sg}</option>`)
+                        .join('')}
+                    </select>
+                  </div>
+                  <h3 class="text-lg font-extrabold text-[#141414]">${escapeHtml(st.title)}</h3>
+                  <p class="text-xs font-medium text-[#141414]">“${escapeHtml(st.logline)}”</p>
+                  ${st.synopsis ? `<p class="text-xs text-[#3F3E3A]">${escapeHtml(st.synopsis)}</p>` : ''}
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      } else if (state.filmSubTab === 'screenplay' && activeScript) {
+        bodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-4 p-4 rounded-[26px] bg-[#EFECE6] space-y-3">
+              <div class="text-xs font-bold text-[#141414]">Characters</div>
+              ${activeScript.characters
+                .map(
+                  (ch) => `
+                <div class="p-3 rounded-2xl bg-[#FAF9F5] space-y-1">
+                  <div class="text-xs font-extrabold text-[#141414]">${escapeHtml(ch.name)}</div>
+                  <div class="text-[11px] text-[#575651]">${escapeHtml(ch.description)}</div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+            <div class="lg:col-span-8 p-5 rounded-[26px] bg-[#EFECE6] space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <input id="script-title-input" type="text" value="${escapeHtml(activeScript.title)}" class="bg-transparent text-base font-extrabold text-[#141414] outline-none flex-1" />
+                <span class="px-3 py-1 rounded-full bg-[#B4C488] text-[11px] font-bold">Auto-Saved</span>
+              </div>
+              <textarea id="script-body-input" rows="14" class="w-full bg-[#FAF9F5] border border-[#DCD8CE] rounded-2xl p-5 font-mono text-xs sm:text-sm leading-relaxed outline-none">${escapeHtml(activeScript.scriptBody)}</textarea>
+            </div>
+          </div>
+        `;
+      } else if (state.filmSubTab === 'scenes') {
+        bodyHtml = `
+          <div class="space-y-4">
+            <form id="film-scene-form" class="p-4 rounded-[24px] bg-[#EFECE6] grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input id="sc-num" type="text" placeholder="Scene # (05)" class="sm:col-span-2 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" required />
+              <input id="sc-title" type="text" placeholder="Scene Title" class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" required />
+              <input id="sc-loc" type="text" placeholder="Location" class="sm:col-span-3 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" />
+              <select id="sc-time" class="sm:col-span-2 bg-[#FAF9F5] rounded-2xl px-2.5 py-2 text-xs font-semibold outline-none">
+                ${['DAY', 'NIGHT', 'DAWN', 'DUSK'].map((tm) => `<option value="${tm}">${tm}</option>`).join('')}
+              </select>
+              <button type="submit" class="sm:col-span-2 py-2 px-3 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">+ Scene</button>
+              <input id="sc-chars" type="text" placeholder="Characters..." class="sm:col-span-4 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" />
+              <input id="sc-props" type="text" placeholder="Props & costumes..." class="sm:col-span-4 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" />
+              <input id="sc-desc" type="text" placeholder="Action & blocking notes..." class="sm:col-span-4 bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs outline-none" />
+            </form>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              ${state.data.filmScenes
+                .map(
+                  (sc) => `
+                <div class="p-5 rounded-[24px] bg-[#EFECE6] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2.5 py-0.5 rounded-full bg-[#141414] text-white text-[11px] font-mono font-bold">SC ${escapeHtml(sc.sceneNumber)}</span>
+                    <select data-scene-status="${sc.id}" class="bg-[#FAF9F5] rounded-full px-2.5 py-1 text-[11px] font-bold outline-none">
+                      ${SCENE_STATUSES.map((st) => `<option value="${st}" ${sc.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="text-sm font-extrabold text-[#141414]">${escapeHtml(sc.title)}</div>
+                  <div class="text-[11px] font-semibold text-[#575651]">${escapeHtml(sc.location)} • ${escapeHtml(sc.timeOfDay)} • ${escapeHtml(sc.characters)}</div>
+                  <p class="text-xs text-[#2B2A27]">${escapeHtml(sc.description)}</p>
+                  ${sc.propsAndCostumes ? `<div class="text-[11px] text-[#6E6D68]">Props/Costumes: ${escapeHtml(sc.propsAndCostumes)}</div>` : ''}
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      } else if (state.filmSubTab === 'moodboard') {
+        bodyHtml = `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-[#EFECE6] p-4 rounded-[24px]">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold text-[#141414]">Film:</span>
+                <select id="mb-project-filter" class="bg-[#FAF9F5] rounded-full px-3 py-1.5 text-xs font-semibold outline-none">
+                  <option value="ALL" ${state.mbProjectFilter === 'ALL' ? 'selected' : ''}>All Projects</option>
+                  ${state.data.filmProjects
+                    .map((fp) => `<option value="${fp.id}" ${state.mbProjectFilter === fp.id ? 'selected' : ''}>${escapeHtml(fp.title)}</option>`)
+                    .join('')}
+                </select>
+              </div>
+              <button type="button" data-action="trigger-mood-upload" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+                ↑ Upload JPG / PNG / WebP
+              </button>
+              <input id="mood-upload-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              ${filteredMoodboard
+                .map(
+                  (m) => `
+                <div class="rounded-[24px] bg-[#EFECE6] overflow-hidden flex flex-col justify-between">
+                  <img src="${m.imageDataUrl}" alt="${escapeHtml(m.title)}" class="w-full aspect-video object-cover" />
+                  <div class="p-4 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-bold text-[#141414] truncate">${escapeHtml(m.title)}</div>
+                      <div class="text-[11px] text-[#6E6D68] truncate">${escapeHtml(m.notes)}</div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button type="button" data-mood-replace="${m.id}" class="px-2.5 py-1 rounded-full bg-[#FAF9F5] text-[10px] font-bold cursor-pointer">Replace</button>
+                      <button type="button" data-mood-del="${m.id}" class="p-1 text-[#6E6D68] hover:text-red-600 text-xs cursor-pointer">✕</button>
+                    </div>
+                  </div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      } else if (state.filmSubTab === 'production') {
+        bodyHtml = `
+          <div class="space-y-4">
+            <div class="p-5 rounded-[26px] bg-[#EFECE6]">
+              <div class="text-sm font-bold text-[#141414] mb-1">Scene Status Weight</div>
+              ${buildBarChartSvg(scenePipelineChart, 'h-40')}
+            </div>
+
+            <form id="film-project-form" class="p-4 rounded-[24px] bg-[#EFECE6] grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <input id="fp-title" type="text" placeholder="Film Project Title" class="bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" required />
+              <input id="fp-genre" type="text" value="Drama" placeholder="Genre" class="bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" />
+              <input id="fp-date" type="date" value="${getISTDateIso(0)}" class="bg-[#FAF9F5] rounded-2xl px-3.5 py-2.5 text-xs outline-none" />
+              <button type="submit" class="py-2.5 px-4 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">+ New Film Slate</button>
+            </form>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${state.data.filmProjects
+                .map(
+                  (fp, i) => `
+                <div style="background-color: ${i % 2 === 0 ? '#F6DF78' : '#B4C488'}" class="p-5 rounded-[26px] space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold">${escapeHtml(fp.genre)} • Shoot: ${escapeHtml(fp.shootDate)}</span>
+                    <span class="px-3 py-0.5 rounded-full bg-[#141414] text-white text-[11px] font-bold">${fp.progress}%</span>
+                  </div>
+                  <div class="text-base font-extrabold text-[#141414]">${escapeHtml(fp.title)}</div>
+                  <p class="text-xs text-[#2B2A27]">${escapeHtml(fp.notes)}</p>
+                  <input type="range" min="0" max="100" value="${fp.progress}" data-fp-range="${fp.id}" class="w-full accent-[#141414] cursor-pointer" />
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-2xl font-bold text-[#141414]">Film Studio — Creative Production Suite</h1>
+              <p class="text-xs text-[#6E6D68]">Story Vault • Screenplay Studio • Scene Manager • Visual Moodboard • Production</p>
+            </div>
+            <div class="flex flex-wrap gap-1.5 bg-[#EFECE6] p-1 rounded-full">
+              ${[
+                { id: 'story', label: 'Story Vault' },
+                { id: 'screenplay', label: 'Screenplay' },
+                { id: 'scenes', label: 'Scenes' },
+                { id: 'moodboard', label: 'Moodboard' },
+                { id: 'production', label: 'Production' },
+              ]
+                .map(
+                  (t) => `
+                <button type="button" data-film-tab="${t.id}" class="px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                    state.filmSubTab === t.id ? 'bg-[#141414] text-white' : 'text-[#575651] hover:text-[#141414]'
+                  }">${t.label}</button>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+          ${bodyHtml}
+        </div>
+      `;
+    }
+
+    function renderProductivityView() {
+      return `
+        <div class="space-y-6">
+          <div>
+            <h1 class="text-2xl font-bold text-[#141414]">Personal Productivity Suite</h1>
+            <p class="text-xs text-[#6E6D68]">My Tasks • Quick Notes • File Manager • Recent Activities</p>
+          </div>
+
+          <div class="p-5 rounded-[26px] bg-[#EFECE6] space-y-3">
+            <div class="text-sm font-bold text-[#141414]">My Tasks</div>
+            <form id="prod-task-form" class="flex flex-wrap gap-2">
+              <input id="tk-title" type="text" placeholder="New task..." class="flex-1 min-w-[180px] bg-[#FAF9F5] rounded-2xl px-4 py-2 text-xs outline-none" required />
+              <select id="tk-cat" class="bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs font-semibold outline-none">
+                <option value="CA Prep">CA Prep</option>
+                <option value="Film Studio">Film Studio</option>
+                <option value="Personal">Personal</option>
+              </select>
+              <select id="tk-prio" class="bg-[#FAF9F5] rounded-2xl px-3 py-2 text-xs font-semibold outline-none">
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+              <button type="submit" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">+ Add Task</button>
+            </form>
+
+            <div class="space-y-2">
+              ${state.data.tasks
+                .map(
+                  (tk) => `
+                <div class="p-3 rounded-2xl bg-[#FAF9F5] flex items-center justify-between gap-3">
+                  <div data-tk-toggle="${tk.id}" class="cursor-pointer">
+                    <div class="text-xs font-bold ${tk.completed ? 'line-through opacity-60' : ''}">${tk.completed ? '✓ ' : '○ '}${escapeHtml(tk.title)}</div>
+                    <div class="text-[10px] text-[#6E6D68]">${escapeHtml(tk.category)} • ${escapeHtml(tk.priority)} • Due ${escapeHtml(tk.dueDate)}</div>
+                  </div>
+                  <button type="button" data-tk-del="${tk.id}" class="text-[#6E6D68] hover:text-red-600 text-xs cursor-pointer">✕</button>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-7 p-5 rounded-[26px] bg-[#F6DF78] space-y-3">
+              <div class="text-sm font-bold text-[#141414]">Quick Notes</div>
+              <form id="prod-note-form" class="space-y-2">
+                <input id="qn-title" type="text" placeholder="Note title..." class="w-full bg-white/90 rounded-2xl px-3.5 py-2 text-xs font-bold outline-none" required />
+                <textarea id="qn-body" rows="2" placeholder="Write a quick note..." class="w-full bg-white/90 rounded-2xl p-3 text-xs outline-none" required></textarea>
+                <button type="submit" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">Save Note</button>
+              </form>
+              <div class="space-y-2">
+                ${state.data.quickNotes
+                  .map(
+                    (n) => `
+                  <div class="p-3 rounded-2xl bg-white/85 flex items-start justify-between gap-2">
+                    <div>
+                      <div class="text-xs font-extrabold">${escapeHtml(n.title)}</div>
+                      <p class="text-[11px] text-[#3F3E3A] whitespace-pre-line">${escapeHtml(n.content)}</p>
+                    </div>
+                    <button type="button" data-qn-del="${n.id}" class="text-[#6E6D68] hover:text-red-600 text-xs cursor-pointer">✕</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="lg:col-span-5 p-5 rounded-[26px] bg-[#EFECE6] space-y-3">
+              <div class="flex items-center justify-between">
+                <div class="text-sm font-bold text-[#141414]">File Vault (${state.data.files.length})</div>
+                <button type="button" data-action="trigger-prod-file" class="px-3 py-1.5 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">+ Upload</button>
+                <input id="prod-file-input" type="file" class="hidden" />
+              </div>
+              <div class="space-y-2 max-h-64 overflow-y-auto custom-scroll">
+                ${state.data.files
+                  .map(
+                    (f) => `
+                  <div class="p-3 rounded-2xl bg-[#FAF9F5] flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-bold truncate">${escapeHtml(f.name)}</div>
+                      <div class="text-[10px] text-[#6E6D68]">${escapeHtml(f.workspace)} • ${escapeHtml(f.sizeLabel)}</div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <a href="${f.dataUrl}" download="${escapeHtml(f.name)}" class="px-2.5 py-1 rounded-full bg-[#141414] text-white text-[10px] font-bold">↓</a>
+                      <button type="button" data-fl-del="${f.id}" class="p-1 text-[#6E6D68] hover:text-red-600 text-xs cursor-pointer">✕</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="p-5 rounded-[26px] bg-[#B6D3EE] space-y-2.5">
+            <div class="text-sm font-bold text-[#141414]">Recent Activity Log</div>
+            <div class="space-y-1.5 max-h-48 overflow-y-auto custom-scroll">
+              ${state.data.activities
+                .map(
+                  (act) => `
+                <div class="p-2.5 rounded-2xl bg-white/80 flex items-center justify-between gap-2 text-xs">
+                  <div><span class="font-bold">[${escapeHtml(act.module)}]</span> ${escapeHtml(act.action)}</div>
+                  <span class="text-[10px] font-semibold text-[#4A4945] shrink-0">${escapeHtml(act.timestamp)}</span>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSettingsView() {
+      return `
+        <div class="space-y-5">
+          <div>
+            <h1 class="text-2xl font-bold text-[#141414]">Settings, Backup & Supabase SQL</h1>
+            <p class="text-xs text-[#6E6D68]">Account profile, JSON export/import backup, reset data, and Row Level Security SQL</p>
+          </div>
+
+          <div class="p-5 rounded-[24px] bg-[#B4C488] flex flex-wrap items-center justify-between gap-3">
+            <div class="text-xs text-[#141414]">
+              <div class="font-extrabold">Portable Workspace Backup & Restore</div>
+              <p class="mt-0.5">
+                Signed in as <strong>${escapeHtml(state.currentUser.name)}</strong> (${escapeHtml(state.currentUser.email)}). Export a JSON backup anytime or restore from a saved file.
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" data-action="export-json" class="px-4 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer">
+                ↓ Export JSON
+              </button>
+              <button type="button" data-action="trigger-import-json" class="px-4 py-2 rounded-full bg-white text-[#141414] text-xs font-bold cursor-pointer">
+                ↑ Import JSON
+              </button>
+              <button type="button" data-action="reset-demo" class="px-4 py-2 rounded-full bg-[#F3C2DF] text-[#141414] text-xs font-bold cursor-pointer">
+                ↺ Reset Demo Data
+              </button>
+            </div>
+          </div>
+
+          ${renderSupabaseConnectorGrid()}
+        </div>
+      `;
+    }
+
+    function renderRightCalendarDrawer() {
+      if (state.activeNav === 'pen_studio') return '';
+      const year = state.calendarMonth.getFullYear();
+      const month = state.calendarMonth.getMonth();
+      const firstWeekday = (new Date(year, month, 1).getDay() + 6) % 7;
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+      const cells = [];
+      for (let i = 0; i < firstWeekday; i++) cells.push('<div class="h-8"></div>');
+      for (let d = 1; d <= daysInMonth; d++) {
+        const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const isSel = iso === state.selectedDateIso;
+        const hasEv = state.data.events.some((ev) => ev.date === iso);
+        cells.push(`
+          <button type="button" data-cal-day="${iso}" class="relative w-8 h-8 mx-auto rounded-full flex items-center justify-center text-xs font-semibold transition cursor-pointer ${
+            isSel ? 'bg-[#F3C2DF] text-[#141414] font-extrabold' : 'text-[#141414] hover:bg-[#EFECE6]'
+          }">
+            ${d}
+            ${hasEv && !isSel ? '<span class="absolute bottom-1 w-1 h-1 rounded-full bg-[#141414]"></span>' : ''}
+          </button>
+        `);
+      }
+
+      const dayEvents = state.data.events.filter((ev) => ev.date === state.selectedDateIso);
+
+      return `
+        <aside class="w-full lg:w-80 xl:w-[325px] shrink-0 bg-[#FAF9F5] lg:border-l border-[#E6E3DA] lg:pl-4 pt-2 flex flex-col justify-between space-y-5">
+          <div class="space-y-4">
+            <div class="flex items-center justify-between">
+              <button type="button" data-action="cal-prev-month" class="p-1.5 rounded-full hover:bg-[#EFECE6] text-xs cursor-pointer">‹</button>
+              <span class="px-4 py-1 rounded-full bg-[#F3C2DF] text-xs font-bold text-[#141414]">
+                ${escapeHtml(state.calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }))}
+              </span>
+              <button type="button" data-action="cal-next-month" class="p-1.5 rounded-full hover:bg-[#EFECE6] text-xs cursor-pointer">›</button>
+            </div>
+
+            <div class="grid grid-cols-7 text-center text-[11px] font-semibold text-[#8A8882]">
+              ${['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'].map((d) => `<div>${d}</div>`).join('')}
+            </div>
+
+            <div class="grid grid-cols-7 gap-y-1.5 text-center">${cells.join('')}</div>
+
+            <div class="flex items-center gap-2 pt-1">
+              <button type="button" data-action="open-add-event" class="flex-1 py-2.5 px-4 rounded-full bg-[#141414] hover:bg-neutral-800 text-white text-xs font-semibold transition cursor-pointer">
+                + Add event
+              </button>
+              <button type="button" data-action="cal-today" title="Today" class="w-9 h-9 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] flex items-center justify-center text-xs cursor-pointer">
+                ↻
+              </button>
+              <button type="button" data-nav="pen_studio" title="Digital Pen" class="w-9 h-9 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] flex items-center justify-center text-xs cursor-pointer">
+                ✒
+              </button>
+            </div>
+
+            <div class="pt-2 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-base font-bold text-[#141414]">
+                    ${state.selectedDateIso === getISTDateIso(0) ? 'Today' : escapeHtml(state.selectedDateIso)}
+                  </div>
+                  <div class="text-xs font-semibold text-[#6E6D68]">Daily timeline</div>
+                </div>
+                <span class="px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-semibold">${dayEvents.length}</span>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full bg-[#F3C2DF] text-[10px] font-bold text-[#141414]">
+                  ${escapeHtml(formatISTTime(state.now))} IST
+                </span>
+                <div class="flex-1 border-t border-dashed border-[#141414]/40"></div>
+              </div>
+
+              <div class="space-y-2.5 max-h-[320px] overflow-y-auto custom-scroll pr-1">
+                ${
+                  dayEvents.length
+                    ? dayEvents
+                        .map(
+                          (ev) => `
+                      <div data-ev-toggle="${ev.id}" style="background-color: ${ev.pastelBg}" class="p-3.5 rounded-2xl flex items-start justify-between gap-2.5 cursor-pointer hover:brightness-[0.98] transition">
+                        <div class="flex items-start gap-2.5 min-w-0">
+                          <span class="w-8 h-8 rounded-full bg-white/80 flex items-center justify-center text-xs shrink-0 mt-0.5">
+                            ${ev.completed ? '✓' : '⏱'}
+                          </span>
+                          <div class="min-w-0">
+                            <div class="text-xs font-bold text-[#141414] truncate ${ev.completed ? 'line-through opacity-60' : ''}">${escapeHtml(ev.title)}</div>
+                            <div class="text-[11px] text-[#4A4945] truncate">${escapeHtml(ev.subtitle)}</div>
+                            <div class="text-[10px] font-semibold text-[#141414]/70 mt-1">${escapeHtml(ev.timeRange)}</div>
+                          </div>
+                        </div>
+                        <button type="button" data-ev-del="${ev.id}" class="text-[#141414]/50 hover:text-red-700 p-1 text-xs cursor-pointer">✕</button>
+                      </div>
+                    `
+                        )
+                        .join('')
+                    : `<div class="p-4 rounded-2xl bg-[#EFECE6] text-xs text-[#6E6D68] text-center">No events on ${escapeHtml(state.selectedDateIso)}. Click “+ Add event” to schedule one.</div>`
+                }
+              </div>
+            </div>
+          </div>
+
+          <button type="button" data-nav="productivity" class="w-full py-2.5 rounded-full bg-[#141414] text-white text-xs font-semibold hover:bg-neutral-800 transition cursor-pointer">
+            View all tasks & notes
+          </button>
+        </aside>
+      `;
+    }
+
+    function renderWorkspaceShell() {
+      const metrics = computeMetrics();
+      const navItems = [
+        { id: 'dashboard', label: 'Dashboard', icon: '⊞' },
+        { id: 'pen_studio', label: 'Digital Pen', icon: '✒', badge: 'Stylus' },
+        { id: 'ca_space', label: 'CA Space', icon: '🎓' },
+        { id: 'film_studio', label: 'Film Studio', icon: '🎬' },
+        { id: 'productivity', label: 'Productivity', icon: '✓' },
+        { id: 'settings', label: 'Supabase & DB', icon: '⚙' },
+      ];
+
+      let searchMatches = [];
+      const q = state.searchQuery.trim().toLowerCase();
+      if (q) {
+        if (state.searchFilter === 'All' || state.searchFilter === 'CA Space') {
+          state.data.caChapters.forEach((c) => {
+            if (c.title.toLowerCase().includes(q) || c.subject.toLowerCase().includes(q) || c.notes.toLowerCase().includes(q)) {
+              searchMatches.push({ module: 'CA Space', title: c.title, subtitle: `${c.subject} • ${c.status}`, target: 'ca_space' });
+            }
+          });
+        }
+        if (state.searchFilter === 'All' || state.searchFilter === 'Film Studio') {
+          state.data.stories.forEach((s) => {
+            if (s.title.toLowerCase().includes(q) || s.logline.toLowerCase().includes(q)) {
+              searchMatches.push({ module: 'Film Studio', title: s.title, subtitle: `Story • ${s.stage}`, target: 'film_studio' });
+            }
+          });
+          state.data.filmScenes.forEach((sc) => {
+            if (sc.title.toLowerCase().includes(q) || sc.location.toLowerCase().includes(q)) {
+              searchMatches.push({ module: 'Film Studio', title: `Scene ${sc.sceneNumber}: ${sc.title}`, subtitle: sc.location, target: 'film_studio' });
+            }
+          });
+        }
+        if (state.searchFilter === 'All' || state.searchFilter === 'Pen Studio') {
+          state.data.notebooks.forEach((nb) => {
+            if (nb.title.toLowerCase().includes(q) || nb.category.toLowerCase().includes(q)) {
+              searchMatches.push({ module: 'Pen Studio', title: nb.title, subtitle: `${nb.pages.length} page(s)`, target: 'pen_studio' });
+            }
+          });
+        }
+        if (state.searchFilter === 'All' || state.searchFilter === 'Tasks') {
+          state.data.tasks.forEach((tk) => {
+            if (tk.title.toLowerCase().includes(q) || tk.category.toLowerCase().includes(q)) {
+              searchMatches.push({ module: 'Tasks', title: tk.title, subtitle: `${tk.category} • ${tk.priority}`, target: 'productivity' });
+            }
+          });
+        }
+        searchMatches = searchMatches.slice(0, 8);
+      }
+
+      let activeSectionHtml = '';
+      if (state.activeNav === 'dashboard') activeSectionHtml = renderDashboardView(metrics);
+      else if (state.activeNav === 'pen_studio') activeSectionHtml = renderPenStudioView();
+      else if (state.activeNav === 'ca_space') activeSectionHtml = renderCASpaceView(metrics);
+      else if (state.activeNav === 'film_studio') activeSectionHtml = renderFilmStudioView();
+      else if (state.activeNav === 'productivity') activeSectionHtml = renderProductivityView();
+      else if (state.activeNav === 'settings') activeSectionHtml = renderSettingsView();
+
+      return `
+        <div class="min-h-screen bg-[#EFECE6] text-[#141414] ${state.focusMode ? 'p-1 sm:p-2' : 'p-2 sm:p-4 lg:p-5'}">
+          <input id="import-json-input" type="file" accept="application/json,.json" class="hidden" />
+          ${renderSupabaseModal()}
+
+          ${
+            state.showAddEventModal
+              ? `
+            <div id="add-event-backdrop" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+              <form id="add-event-form" class="w-full max-w-md bg-[#FAF9F5] border border-[#E2DFD7] rounded-[28px] p-6 space-y-4 shadow-2xl">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-lg font-bold text-[#141414]">Schedule Block (${escapeHtml(state.selectedDateIso)})</h3>
+                  <button type="button" data-action="close-add-event" class="p-1.5 rounded-full hover:bg-[#EFECE6] cursor-pointer">✕</button>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold mb-1">Title</label>
+                  <input id="ev-title" type="text" value="${escapeHtml(state.newEvTitle)}" placeholder="e.g., CA Law Case Study or Scene 02 Blocking" class="w-full bg-[#EFECE6] rounded-2xl px-4 py-2.5 text-sm outline-none" required />
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold mb-1">Time Range</label>
+                    <input id="ev-time" type="text" value="${escapeHtml(state.newEvTime)}" class="w-full bg-[#EFECE6] rounded-2xl px-3.5 py-2.5 text-sm outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold mb-1">Workspace</label>
+                    <select id="ev-tag" class="w-full bg-[#EFECE6] rounded-2xl px-3.5 py-2.5 text-sm outline-none">
+                      <option value="CA Prep" ${state.newEvTag === 'CA Prep' ? 'selected' : ''}>CA Prep</option>
+                      <option value="Film Studio" ${state.newEvTag === 'Film Studio' ? 'selected' : ''}>Film Studio</option>
+                      <option value="Personal" ${state.newEvTag === 'Personal' ? 'selected' : ''}>Personal</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold mb-1">Pastel Color</label>
+                  <div class="flex gap-2">
+                    ${['#F3C2DF', '#F6DF78', '#B4C488', '#B6D3EE', '#EFECE6']
+                      .map(
+                        (col) => `
+                      <button type="button" data-ev-color="${col}" style="background-color: ${col}" class="w-8 h-8 rounded-full border-2 cursor-pointer ${
+                          state.newEvColor === col ? 'border-[#141414] scale-110' : 'border-transparent'
+                        }"></button>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold mb-1">Notes</label>
+                  <input id="ev-sub" type="text" value="${escapeHtml(state.newEvSubtitle)}" placeholder="Chapter, camera setup, or task details..." class="w-full bg-[#EFECE6] rounded-2xl px-4 py-2.5 text-sm outline-none" />
+                </div>
+                <button type="submit" class="w-full py-3 rounded-full bg-[#141414] text-white font-semibold text-sm hover:bg-neutral-800 transition cursor-pointer">
+                  Add to Timeline
+                </button>
+              </form>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="${
+            state.focusMode ? 'max-w-none rounded-[22px] p-2 sm:p-3' : 'max-w-[1680px] mx-auto rounded-[30px] p-2.5 sm:p-3.5'
+          } bg-[#FAF9F5] border-2 border-[#2A2A2A]/85 shadow-xl flex flex-col lg:flex-row gap-4 min-h-[calc(100vh-2.5rem)] transition-all">
+            ${
+              !state.focusMode
+                ? `
+              <aside class="hidden lg:flex lg:w-60 shrink-0 bg-[#141414] text-white rounded-[22px] p-5 flex-col justify-between">
+                <div class="space-y-7">
+                  <div class="px-2 pt-1 flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-full bg-[#F3C2DF] text-[#141414] flex items-center justify-center font-extrabold text-sm">V</div>
+                    <div>
+                      <div class="text-base font-bold tracking-tight leading-none">VARAD HUB</div>
+                      <div class="text-[10px] text-neutral-400 mt-1">Everything you need. One place.</div>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1.5">
+                    <div class="px-3 pb-1 text-[11px] font-medium text-neutral-500">Workspace</div>
+                    ${navItems
+                      .map((item) => {
+                        const active = state.activeNav === item.id;
+                        return `
+                        <button type="button" data-nav="${item.id}" class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                          active ? 'text-[#F3C2DF] bg-white/10 font-semibold' : 'text-neutral-300 hover:text-white hover:bg-white/5'
+                        }">
+                          <span class="flex items-center gap-3">
+                            <span class="text-sm">${item.icon}</span>
+                            <span>${item.label}</span>
+                          </span>
+                          ${item.badge ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F6DF78] text-[#141414]">${item.badge}</span>` : ''}
+                        </button>
+                      `;
+                      })
+                      .join('')}
+                  </div>
+                </div>
+
+                <div class="pt-4 border-t border-white/10 space-y-2">
+                  <div class="px-3 text-[11px] text-neutral-400 truncate">${escapeHtml(state.currentUser.email)}</div>
+                  <button type="button" data-action="logout" class="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-[13px] text-neutral-300 hover:text-white hover:bg-white/5 transition cursor-pointer">
+                    <span>↪</span>
+                    <span>Log out</span>
+                  </button>
+                </div>
+              </aside>
+            `
+                : ''
+            }
+
+            <div class="flex-1 flex flex-col min-w-0 px-1 sm:px-3 py-1 pb-16 lg:pb-2">
+              <header class="flex flex-wrap items-center justify-between gap-2.5 mb-5">
+                ${
+                  state.focusMode
+                    ? `
+                  <div class="flex items-center gap-1.5 bg-[#141414] text-white px-2.5 py-1.5 rounded-full overflow-x-auto max-w-full">
+                    ${navItems
+                      .map(
+                        (item) => `
+                      <button type="button" data-nav="${item.id}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                          state.activeNav === item.id ? 'bg-[#F3C2DF] text-[#141414]' : 'text-neutral-300 hover:text-white'
+                        }">${item.label}</button>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                `
+                    : ''
+                }
+
+                <div class="relative flex-1 max-w-xl">
+                  <div class="flex items-center gap-2 bg-[#EFECE6] border border-[#E3DFD5] rounded-full px-2.5 py-1.5">
+                    <span class="w-8 h-8 rounded-full bg-[#F3C2DF] text-[#141414] flex items-center justify-center text-sm font-bold shrink-0">⌕</span>
+                    <input
+                      id="global-search-input"
+                      type="text"
+                      value="${escapeHtml(state.searchQuery)}"
+                      placeholder="Search chapters, scripts, pen notebooks, tasks..."
+                      class="bg-transparent text-xs sm:text-sm text-[#141414] placeholder-[#8A8882] outline-none flex-1 min-w-[110px]"
+                    />
+                    <div class="hidden xl:flex items-center gap-1 text-[11px]">
+                      ${['All', 'CA Space', 'Film Studio', 'Pen Studio', 'Tasks']
+                        .map(
+                          (chip) => `
+                        <button type="button" data-search-chip="${chip}" class="px-2.5 py-1 rounded-full transition cursor-pointer ${
+                            state.searchFilter === chip
+                              ? 'bg-[#141414] text-white font-semibold'
+                              : 'border border-dashed border-[#C7C3B8] text-[#575651] hover:border-[#141414]'
+                          }">${chip}</button>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+
+                  ${
+                    state.searchFocused && q
+                      ? `
+                    <div id="search-dropdown" class="absolute left-0 right-0 top-13 z-40 bg-[#FAF9F5] border border-[#DCD8CE] rounded-3xl shadow-xl p-2 space-y-1">
+                      ${
+                        searchMatches.length
+                          ? searchMatches
+                              .map(
+                                (m) => `
+                            <button type="button" data-search-jump="${m.target}" class="w-full flex items-center justify-between p-2.5 rounded-2xl hover:bg-[#EFECE6] text-left cursor-pointer">
+                              <div>
+                                <div class="text-xs font-bold text-[#141414]">${escapeHtml(m.title)}</div>
+                                <div class="text-[11px] text-[#6E6D68]">${escapeHtml(m.subtitle)}</div>
+                              </div>
+                              <span class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#F3C2DF] text-[#141414]">${escapeHtml(m.module)}</span>
+                            </button>
+                          `
+                              )
+                              .join('')
+                          : '<div class="p-4 text-center text-xs text-[#6E6D68]">No matching items found.</div>'
+                      }
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" data-action="toggle-focus" class="px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                    state.focusMode ? 'bg-[#141414] text-[#F6DF78]' : 'bg-[#EFECE6] hover:bg-[#E4E0D6] text-[#141414]'
+                  }">
+                    ${state.focusMode ? '⤢ Exit Focus' : '⛶ Focus'}
+                  </button>
+                  <button type="button" data-action="export-json" title="Export JSON Backup" class="px-3 py-1.5 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] text-[#141414] text-xs font-semibold transition cursor-pointer">
+                    ↓ JSON
+                  </button>
+                  <button type="button" data-action="trigger-import-json" title="Import JSON Backup" class="px-3 py-1.5 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] text-[#141414] text-xs font-semibold transition cursor-pointer">
+                    ↑ JSON
+                  </button>
+                  <button type="button" data-action="reset-demo" title="Reset Demo Data" class="px-3 py-1.5 rounded-full bg-[#EFECE6] hover:bg-[#E4E0D6] text-[#141414] text-xs font-semibold transition cursor-pointer">
+                    ↺ Reset
+                  </button>
+                  <button type="button" data-nav="pen_studio" class="px-3.5 py-1.5 rounded-full bg-[#F6DF78] hover:brightness-95 text-[#141414] text-xs font-bold transition cursor-pointer">
+                    ✒ Pen
+                  </button>
+                </div>
+              </header>
+
+              ${activeSectionHtml}
+            </div>
+
+            ${renderRightCalendarDrawer()}
+          </div>
+
+          <nav class="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#141414] text-white px-2 py-2 flex items-center justify-around border-t border-white/10">
+            ${navItems
+              .map((item) => {
+                const active = state.activeNav === item.id;
+                return `
+                <button type="button" data-nav="${item.id}" class="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] ${
+                  active ? 'text-[#F3C2DF] font-bold bg-white/10' : 'text-neutral-400'
+                }">
+                  <span class="text-sm">${item.icon}</span>
+                  <span>${item.label.split(' ')[0]}</span>
+                </button>
+              `;
+              })
+              .join('')}
+          </nav>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 5. DIGITAL PEN POINTER ENGINE & EVENT BINDINGS
+    // =========================================================================
+
+    function mountPenCanvasEngine() {
+      if (state.activeNav !== 'pen_studio') return;
+      penCanvas = document.getElementById('pen-canvas');
+      penWrap = document.getElementById('pen-canvas-wrap');
+      if (!penCanvas || !penWrap) return;
+
+      const activeNotebook = state.data.notebooks.find((n) => n.id === state.penNotebookId) || state.data.notebooks[0];
+      const activePage = activeNotebook?.pages[state.penPageIdx] || activeNotebook?.pages[0];
+
+      const dpr = window.devicePixelRatio || 1;
+      const rect = penWrap.getBoundingClientRect();
+      const w = Math.max(300, Math.floor(rect.width));
+      const h = Math.max(460, Math.floor(rect.height));
+
+      penCanvas.width = w * dpr;
+      penCanvas.height = h * dpr;
+      penCanvas.style.width = `${w}px`;
+      penCanvas.style.height = `${h}px`;
+
+      const ctx = penCanvas.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      if (activePage && activePage.dataUrl) {
+        const img = new Image();
+        img.onload = () => ctx.drawImage(img, 0, 0, w, h);
+        img.src = activePage.dataUrl;
+      }
+
+      const persistInk = () => {
+        if (!penCanvas || !activeNotebook || !activePage) return;
+        const url = penCanvas.toDataURL('image/png');
+        activeNotebook.updatedAt = new Date().toISOString();
+        activePage.dataUrl = url;
+        activePage.updatedAt = new Date().toISOString();
+        persistWorkspace();
+      };
+
+      const pushUndo = () => {
+        if (!penCanvas) return;
+        penUndoStack.push(penCanvas.toDataURL('image/png'));
+        if (penUndoStack.length > 35) penUndoStack.shift();
+        penRedoStack = [];
+      };
+
+      penCanvas.__undo = () => {
+        if (!penCanvas || !penWrap || penUndoStack.length === 0) return;
+        const prevUrl = penUndoStack.pop();
+        penRedoStack.push(penCanvas.toDataURL('image/png'));
+        const c = penCanvas.getContext('2d');
+        const r = penWrap.getBoundingClientRect();
+        c.clearRect(0, 0, r.width, r.height);
+        const img = new Image();
+        img.onload = () => {
+          c.drawImage(img, 0, 0, r.width, r.height);
+          persistInk();
+        };
+        img.src = prevUrl;
+      };
+
+      penCanvas.__redo = () => {
+        if (!penCanvas || !penWrap || penRedoStack.length === 0) return;
+        const nextUrl = penRedoStack.pop();
+        penUndoStack.push(penCanvas.toDataURL('image/png'));
+        const c = penCanvas.getContext('2d');
+        const r = penWrap.getBoundingClientRect();
+        c.clearRect(0, 0, r.width, r.height);
+        const img = new Image();
+        img.onload = () => {
+          c.drawImage(img, 0, 0, r.width, r.height);
+          persistInk();
+        };
+        img.src = nextUrl;
+      };
+
+      penCanvas.__clear = () => {
+        if (!penCanvas || !penWrap) return;
+        pushUndo();
+        const r = penWrap.getBoundingClientRect();
+        penCanvas.getContext('2d').clearRect(0, 0, r.width, r.height);
+        persistInk();
+        showToast('Canvas cleared');
+      };
+
+      penCanvas.__drawTextAt = (x, y, txt) => {
+        if (!penCanvas || !txt.trim()) return;
+        pushUndo();
+        const c = penCanvas.getContext('2d');
+        c.save();
+        c.font = `600 ${Math.max(14, state.penStrokeSize * 5)}px sans-serif`;
+        c.fillStyle = state.penInkColor;
+        c.fillText(txt.trim(), x, y);
+        c.restore();
+        persistInk();
+      };
+
+      penCanvas.__exportNote = (saveToVault) => {
+        if (!penCanvas || !penWrap || !activeNotebook || !activePage) return;
+        const r = penWrap.getBoundingClientRect();
+        const out = document.createElement('canvas');
+        out.width = r.width * 2;
+        out.height = r.height * 2;
+        const octx = out.getContext('2d');
+        octx.scale(2, 2);
+        octx.fillStyle = '#FAF9F5';
+        octx.fillRect(0, 0, r.width, r.height);
+        octx.drawImage(penCanvas, 0, 0, r.width, r.height);
+
+        const pngUrl = out.toDataURL('image/png');
+        const fileName = `${activeNotebook.title.replace(/[^a-zA-Z0-9]/g, '_')}_${activePage.title.replace(/[^a-zA-Z0-9]/g, '_')}.png`;
+
+        if (saveToVault) {
+          state.data.files = [
+            {
+              id: `fl-pen-${Date.now()}`,
+              name: fileName,
+              workspace: 'Digital Pen',
+              tag: activeNotebook.category,
+              sizeLabel: 'PNG Note',
+              dataUrl: pngUrl,
+              uploadedAt: new Date().toISOString(),
+            },
+            ...state.data.files,
+          ];
+          logActivity('Pen Studio', `Saved handwritten note "${fileName}" to Vault`);
+          showToast('Saved handwritten note to Vault');
+          renderApp();
+        } else {
+          const a = document.createElement('a');
+          a.download = fileName;
+          a.href = pngUrl;
+          a.click();
+          showToast('Downloaded PNG');
+        }
+      };
+
+      const getPt = (e) => {
+        const b = penCanvas.getBoundingClientRect();
+        const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
+        return { x: e.clientX - b.left, y: e.clientY - b.top, pressure };
+      };
+
+      const updateReadout = (msg) => {
+        state.penStylusReadout = msg;
+        const el = document.getElementById('pen-stylus-readout');
+        if (el) el.textContent = msg;
+      };
+
+      penCanvas.onpointerdown = (e) => {
+        if (state.penPalmRejection && e.pointerType === 'touch') {
+          updateReadout('Palm Rejected — Touch ignored (Pen Only ON)');
+          return;
+        }
+        const pt = getPt(e);
+        updateReadout(
+          e.pointerType === 'pen'
+            ? `Stylus • Pressure ${Math.round(pt.pressure * 100)}% • Tilt ${Math.round(e.tiltX || 0)}°/${Math.round(e.tiltY || 0)}°`
+            : `${e.pointerType.toUpperCase()} Stroke`
+        );
+
+        if (state.penTool === 'text') {
+          state.penTextPos = { x: pt.x, y: pt.y };
+          state.penTextVal = '';
+          renderApp();
+          setTimeout(() => document.getElementById('pen-text-input')?.focus(), 10);
+          return;
+        }
+
+        try {
+          penCanvas.setPointerCapture(e.pointerId);
+        } catch {}
+        pushUndo();
+        penDrawing = true;
+        penLastPt = pt;
+
+        const c = penCanvas.getContext('2d');
+        c.save();
+        if (state.penTool === 'eraser') {
+          c.globalCompositeOperation = 'destination-out';
+          c.fillStyle = 'rgba(0,0,0,1)';
+          c.beginPath();
+          c.arc(pt.x, pt.y, state.penStrokeSize * 2.6, 0, Math.PI * 2);
+          c.fill();
+        } else {
+          c.globalCompositeOperation = 'source-over';
+          c.globalAlpha = state.penTool === 'highlighter' ? 0.34 : 1;
+          c.fillStyle = state.penTool === 'highlighter' ? state.penHighlighterColor : state.penInkColor;
+          const radius =
+            state.penTool === 'fountain'
+              ? Math.max(0.8, state.penStrokeSize * (0.4 + pt.pressure * 1.4)) / 2
+              : state.penTool === 'highlighter'
+              ? state.penStrokeSize * 2.2
+              : state.penStrokeSize / 2;
+          c.beginPath();
+          c.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.restore();
+      };
+
+      penCanvas.onpointermove = (e) => {
+        if (!penDrawing || !penLastPt) return;
+        if (state.penPalmRejection && e.pointerType === 'touch') return;
+        const c = penCanvas.getContext('2d');
+        const pt = getPt(e);
+        const prev = penLastPt;
+
+        c.save();
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+
+        if (state.penTool === 'eraser') {
+          c.globalCompositeOperation = 'destination-out';
+          c.strokeStyle = 'rgba(0,0,0,1)';
+          c.lineWidth = state.penStrokeSize * 5.2;
+        } else if (state.penTool === 'highlighter') {
+          c.globalCompositeOperation = 'source-over';
+          c.globalAlpha = 0.32;
+          c.strokeStyle = state.penHighlighterColor;
+          c.lineWidth = state.penStrokeSize * 4.5;
+        } else if (state.penTool === 'fountain') {
+          c.globalCompositeOperation = 'source-over';
+          c.globalAlpha = 1;
+          c.strokeStyle = state.penInkColor;
+          c.lineWidth = Math.max(1, state.penStrokeSize * (0.45 + pt.pressure * 1.45));
+        } else {
+          c.globalCompositeOperation = 'source-over';
+          c.globalAlpha = 1;
+          c.strokeStyle = state.penInkColor;
+          c.lineWidth = state.penStrokeSize;
+        }
+
+        c.beginPath();
+        c.moveTo(prev.x, prev.y);
+        c.quadraticCurveTo(prev.x, prev.y, (prev.x + pt.x) / 2, (prev.y + pt.y) / 2);
+        c.lineTo(pt.x, pt.y);
+        c.stroke();
+        c.restore();
+
+        penLastPt = pt;
+      };
+
+      const finishStroke = (e) => {
+        if (!penDrawing) return;
+        penDrawing = false;
+        penLastPt = null;
+        try {
+          penCanvas.releasePointerCapture(e.pointerId);
+        } catch {}
+        persistInk();
+      };
+
+      penCanvas.onpointerup = finishStroke;
+      penCanvas.onpointercancel = finishStroke;
+    }
+
+    function bindAllEvents() {
+      // Auth Form
+      const authForm = document.getElementById('auth-form');
+      if (authForm) {
+        authForm.onsubmit = (e) => {
+          e.preventDefault();
+          state.authFeedback = null;
+          const email = (document.getElementById('auth-email')?.value || '').trim().toLowerCase();
+          const password = document.getElementById('auth-password')?.value || '';
+          const nameInput = (document.getElementById('auth-name')?.value || '').trim();
+
+          if (!email || !email.includes('@')) {
+            state.authFeedback = { type: 'error', text: 'Please enter a valid email address.' };
+            renderApp();
+            return;
+          }
+          if (state.authMode === 'forgot') {
+            state.authFeedback = { type: 'success', text: `Password reset instructions sent to ${email}.` };
+            renderApp();
+            return;
+          }
+          if (password.length < 6) {
+            state.authFeedback = { type: 'error', text: 'Password must be at least 6 characters.' };
+            renderApp();
+            return;
+          }
+
+          const displayName =
+            state.authMode === 'signup' && nameInput
+              ? nameInput
+              : email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+          const account = {
+            id: `usr_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}`,
+            email,
+            name: displayName,
+            provider: 'email',
+            createdAt: new Date().toISOString(),
+          };
+          localStorage.setItem('varad_hub_auth_v6', JSON.stringify(account));
+          state.currentUser = account;
+          loadUserWorkspace(account.id);
+          showToast(`Welcome to VARAD HUB, ${account.name}`);
+          renderApp();
+        };
+      }
+
+      // Supabase Config Form
+      const sbForm = document.getElementById('supabase-config-form');
+      if (sbForm) {
+        sbForm.onsubmit = (e) => {
+          e.preventDefault();
+          const url = (document.getElementById('sb-url-input')?.value || '').trim();
+          const anonKey = (document.getElementById('sb-key-input')?.value || '').trim();
+          const isValid = url.startsWith('https://') && anonKey.length > 12;
+          state.supabaseConfig = { url, anonKey, connected: isValid };
+          localStorage.setItem('varad_hub_supabase_v6', JSON.stringify(state.supabaseConfig));
+          showToast(isValid ? 'Supabase credentials saved' : 'Saved settings');
+          renderApp();
+        };
+      }
+
+      // Global Search Input
+      const searchInput = document.getElementById('global-search-input');
+      if (searchInput) {
+        searchInput.onfocus = () => {
+          state.searchFocused = true;
+          renderApp();
+          setTimeout(() => {
+            const el = document.getElementById('global-search-input');
+            if (el) {
+              el.focus();
+              el.setSelectionRange(el.value.length, el.value.length);
+            }
+          }, 0);
+        };
+        searchInput.onblur = () => {
+          setTimeout(() => {
+            state.searchFocused = false;
+            renderApp();
+          }, 180);
+        };
+        searchInput.oninput = (e) => {
+          state.searchQuery = e.target.value;
+          state.searchFocused = true;
+          renderApp();
+          setTimeout(() => {
+            const el = document.getElementById('global-search-input');
+            if (el) {
+              el.focus();
+              el.setSelectionRange(el.value.length, el.value.length);
+            }
+          }, 0);
+        };
+      }
+
+      // Import JSON File
+      const importJsonEl = document.getElementById('import-json-input');
+      if (importJsonEl) {
+        importJsonEl.onchange = (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const parsed = JSON.parse(String(reader.result || '{}'));
+              const candidate = parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : parsed;
+              if (!Array.isArray(candidate.caChapters) || !Array.isArray(candidate.notebooks)) {
+                showToast('Invalid VARAD HUB JSON backup');
+                return;
+              }
+              state.data = { ...createInitialWorkspace(), ...candidate };
+              state.penNotebookId = state.data.notebooks[0]?.id || 'nb-1';
+              state.penPageIdx = 0;
+              persistWorkspace();
+              logActivity('Dashboard', `Imported backup "${file.name}"`);
+              showToast('Workspace restored from JSON');
+              renderApp();
+            } catch {
+              showToast('Could not parse JSON file');
+            }
+          };
+          reader.readAsText(file);
+          e.target.value = '';
+        };
+      }
+
+      // Add Event Modal Form
+      const addEventForm = document.getElementById('add-event-form');
+      if (addEventForm) {
+        addEventForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('ev-title')?.value || '').trim();
+          if (!title) return;
+          const timeRange = (document.getElementById('ev-time')?.value || '18:00 - 19:30').trim();
+          const tag = document.getElementById('ev-tag')?.value || 'CA Prep';
+          const subtitle = (document.getElementById('ev-sub')?.value || `${tag} block`).trim();
+
+          updateData((d) => {
+            d.events.push({
+              id: `ev-${Date.now()}`,
+              date: state.selectedDateIso,
+              timeRange,
+              title,
+              subtitle,
+              tag,
+              pastelBg: state.newEvColor,
+              completed: false,
+            });
+          });
+          logActivity('Dashboard', `Added schedule block "${title}" on ${state.selectedDateIso}`);
+          state.newEvTitle = '';
+          state.newEvSubtitle = '';
+          state.showAddEventModal = false;
+          showToast('Event added to timeline');
+          renderApp();
+        };
+      }
+
+      // Pen Studio Forms & Controls
+      const penNbForm = document.getElementById('pen-new-notebook-form');
+      if (penNbForm) {
+        penNbForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('pen-nb-title')?.value || '').trim();
+          const category = document.getElementById('pen-nb-cat')?.value || 'CA Foundation';
+          if (!title) return;
+          const nb = {
+            id: `nb-${Date.now()}`,
+            title,
+            category,
+            updatedAt: new Date().toISOString(),
+            pages: [
+              {
+                id: `pg-${Date.now()}`,
+                title: 'Page 1',
+                template: category === 'CA Foundation' ? 'grid' : category === 'Film Storyboards' ? 'storyboard' : 'ruled',
+                dataUrl: '',
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          };
+          updateData((d) => {
+            d.notebooks.unshift(nb);
+          });
+          state.penNotebookId = nb.id;
+          state.penPageIdx = 0;
+          logActivity('Pen Studio', `Created notebook "${title}"`);
+          showToast('Notebook created');
+          renderApp();
+        };
+      }
+
+      const strokeRange = document.getElementById('pen-stroke-range');
+      if (strokeRange) {
+        strokeRange.oninput = (e) => {
+          state.penStrokeSize = Number(e.target.value);
+        };
+      }
+
+      const penTextForm = document.getElementById('pen-text-form');
+      if (penTextForm) {
+        penTextForm.onsubmit = (e) => {
+          e.preventDefault();
+          const val = (document.getElementById('pen-text-input')?.value || '').trim();
+          if (state.penTextPos && val && penCanvas && penCanvas.__drawTextAt) {
+            penCanvas.__drawTextAt(state.penTextPos.x, state.penTextPos.y, val);
+          }
+          state.penTextPos = null;
+          state.penTextVal = '';
+          renderApp();
+        };
+      }
+
+      // CA Space Forms & Uploads
+      const caChForm = document.getElementById('ca-add-chapter-form');
+      if (caChForm) {
+        caChForm.onsubmit = (e) => {
+          e.preventDefault();
+          const subject = document.getElementById('ca-ch-subject')?.value || 'Accounting';
+          const title = (document.getElementById('ca-ch-title')?.value || '').trim();
+          const notes = (document.getElementById('ca-ch-notes')?.value || '').trim();
+          if (!title) return;
+          const chapterNo = state.data.caChapters.filter((c) => c.subject === subject).length + 1;
+          updateData((d) => {
+            d.caChapters.push({
+              id: `ch-${Date.now()}`,
+              subject,
+              chapterNo,
+              title,
+              status: 'Not Started',
+              hoursLogged: 0,
+              revisions: 0,
+              notes,
+            });
+          });
+          logActivity('CA Space', `Added chapter "${title}" (${subject})`);
+          showToast('Chapter added');
+        };
+      }
+
+      const caSchForm = document.getElementById('ca-schedule-form');
+      if (caSchForm) {
+        caSchForm.onsubmit = (e) => {
+          e.preventDefault();
+          const timeSlot = (document.getElementById('ca-sch-slot')?.value || '14:00 - 15:30').trim();
+          const subject = document.getElementById('ca-sch-subj')?.value || 'Business Laws';
+          const topic = (document.getElementById('ca-sch-topic')?.value || '').trim();
+          if (!topic) return;
+          updateData((d) => {
+            d.caSchedule.push({ id: `cas-${Date.now()}`, timeSlot, subject, topic, done: false });
+          });
+          showToast('Study slot added');
+        };
+      }
+
+      const caMockForm = document.getElementById('ca-mock-form');
+      if (caMockForm) {
+        caMockForm.onsubmit = (e) => {
+          e.preventDefault();
+          const subject = document.getElementById('ca-mock-subj')?.value || 'Accounting';
+          const score = Math.max(0, Math.min(100, Number(document.getElementById('ca-mock-score')?.value || 0)));
+          const title = (document.getElementById('ca-mock-title')?.value || '').trim();
+          const takeaways = (document.getElementById('ca-mock-note')?.value || 'Timed mock evaluation completed.').trim();
+          if (!title) return;
+          updateData((d) => {
+            d.caMockTests.unshift({
+              id: `mt-${Date.now()}`,
+              subject,
+              title,
+              date: getISTDateIso(0),
+              score,
+              maxMarks: 100,
+              timeTakenMins: 180,
+              takeaways,
+            });
+          });
+          logActivity('CA Space', `Recorded mock "${title}" (${score}/100)`);
+          showToast('Mock test logged');
+        };
+      }
+
+      const caFileInput = document.getElementById('ca-file-input');
+      if (caFileInput) {
+        caFileInput.onchange = (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            updateData((d) => {
+              d.files.unshift({
+                id: `fl-ca-${Date.now()}`,
+                name: file.name,
+                workspace: 'CA Space',
+                tag: state.caSubjectFilter === 'All' ? 'CA Foundation' : state.caSubjectFilter,
+                sizeLabel: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+                dataUrl: reader.result,
+                uploadedAt: new Date().toISOString(),
+              });
+            });
+            logActivity('CA Space', `Uploaded study file "${file.name}"`);
+            showToast(`Uploaded ${file.name}`);
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        };
+      }
+
+      // Film Studio Forms & Controls
+      const storyForm = document.getElementById('film-story-form');
+      if (storyForm) {
+        storyForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('st-title')?.value || '').trim().toUpperCase();
+          const genre = (document.getElementById('st-genre')?.value || 'Drama').trim();
+          const logline = (document.getElementById('st-logline')?.value || '').trim();
+          const synopsis = (document.getElementById('st-synopsis')?.value || '').trim();
+          if (!title || !logline) return;
+          updateData((d) => {
+            d.stories.unshift({
+              id: `st-${Date.now()}`,
+              title,
+              genre,
+              logline,
+              synopsis,
+              stage: 'Concept',
+              updatedAt: new Date().toISOString(),
+            });
+          });
+          logActivity('Film Studio', `Added story "${title}" to Story Vault`);
+          showToast('Story saved');
+        };
+      }
+
+      const scriptTitleInput = document.getElementById('script-title-input');
+      if (scriptTitleInput) {
+        scriptTitleInput.onchange = (e) => {
+          updateData((d) => {
+            if (d.screenplays[0]) d.screenplays[0].title = e.target.value;
+          });
+        };
+      }
+
+      const scriptBodyInput = document.getElementById('script-body-input');
+      if (scriptBodyInput) {
+        scriptBodyInput.oninput = (e) => {
+          if (state.data.screenplays[0]) {
+            state.data.screenplays[0].scriptBody = e.target.value;
+            state.data.screenplays[0].updatedAt = new Date().toISOString();
+            persistWorkspace();
+          }
+        };
+      }
+
+      const sceneForm = document.getElementById('film-scene-form');
+      if (sceneForm) {
+        sceneForm.onsubmit = (e) => {
+          e.preventDefault();
+          const sceneNumber = (document.getElementById('sc-num')?.value || '').trim();
+          const title = (document.getElementById('sc-title')?.value || '').trim();
+          const location = (document.getElementById('sc-loc')?.value || 'INT. LOCATION').trim();
+          const timeOfDay = document.getElementById('sc-time')?.value || 'NIGHT';
+          const characters = (document.getElementById('sc-chars')?.value || 'Lead').trim();
+          const propsAndCostumes = (document.getElementById('sc-props')?.value || '').trim();
+          const description = (document.getElementById('sc-desc')?.value || 'Scene action outline.').trim();
+          if (!sceneNumber || !title) return;
+          updateData((d) => {
+            d.filmScenes.push({
+              id: `sc-${Date.now()}`,
+              projectId: d.filmProjects[0]?.id || 'fp-1',
+              sceneNumber,
+              title,
+              location,
+              timeOfDay,
+              characters,
+              description,
+              dialogue: '',
+              propsAndCostumes,
+              status: 'Idea',
+            });
+          });
+          logActivity('Film Studio', `Created Scene ${sceneNumber}: ${title}`);
+          showToast('Scene added');
+        };
+      }
+
+      const moodFilterSel = document.getElementById('mb-project-filter');
+      if (moodFilterSel) {
+        moodFilterSel.onchange = (e) => {
+          state.mbProjectFilter = e.target.value;
+          renderApp();
+        };
+      }
+
+      const moodUploadInput = document.getElementById('mood-upload-input');
+      if (moodUploadInput) {
+        moodUploadInput.onchange = (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+            showToast('Please select JPG, PNG, or WebP');
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => {
+            const url = reader.result;
+            if (state.replacingMoodId) {
+              updateData((d) => {
+                d.moodboard = d.moodboard.map((m) =>
+                  m.id === state.replacingMoodId ? { ...m, imageDataUrl: url, title: file.name.replace(/\.[^/.]+$/, '') } : m
+                );
+              });
+              state.replacingMoodId = null;
+              showToast('Moodboard image replaced');
+            } else {
+              updateData((d) => {
+                d.moodboard.unshift({
+                  id: `mb-${Date.now()}`,
+                  projectId: d.filmProjects[0]?.id || 'fp-1',
+                  sceneRef: 'Lookbook',
+                  title: file.name.replace(/\.[^/.]+$/, ''),
+                  notes: 'Visual & lighting reference',
+                  imageDataUrl: url,
+                  createdAt: new Date().toISOString(),
+                });
+              });
+              logActivity('Film Studio', `Uploaded moodboard reference "${file.name}"`);
+              showToast('Image added to Moodboard');
+            }
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        };
+      }
+
+      const filmProjForm = document.getElementById('film-project-form');
+      if (filmProjForm) {
+        filmProjForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('fp-title')?.value || '').trim().toUpperCase();
+          const genre = (document.getElementById('fp-genre')?.value || 'Drama').trim();
+          const shootDate = document.getElementById('fp-date')?.value || getISTDateIso(0);
+          if (!title) return;
+          updateData((d) => {
+            d.filmProjects.push({
+              id: `fp-${Date.now()}`,
+              title,
+              genre,
+              status: 'Development',
+              shootDate,
+              notes: 'New production slate',
+              progress: 25,
+            });
+          });
+          showToast('Film project created');
+        };
+      }
+
+      // Productivity Forms & File Upload
+      const prodTaskForm = document.getElementById('prod-task-form');
+      if (prodTaskForm) {
+        prodTaskForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('tk-title')?.value || '').trim();
+          const category = document.getElementById('tk-cat')?.value || 'CA Prep';
+          const priority = document.getElementById('tk-prio')?.value || 'High';
+          if (!title) return;
+          updateData((d) => {
+            d.tasks.unshift({
+              id: `tk-${Date.now()}`,
+              title,
+              category,
+              dueDate: getISTDateIso(0),
+              priority,
+              completed: false,
+            });
+          });
+          logActivity('Productivity', `Created task "${title}"`);
+          showToast('Task added');
+        };
+      }
+
+      const prodNoteForm = document.getElementById('prod-note-form');
+      if (prodNoteForm) {
+        prodNoteForm.onsubmit = (e) => {
+          e.preventDefault();
+          const title = (document.getElementById('qn-title')?.value || '').trim();
+          const content = (document.getElementById('qn-body')?.value || '').trim();
+          if (!title || !content) return;
+          updateData((d) => {
+            d.quickNotes.unshift({
+              id: `qn-${Date.now()}`,
+              title,
+              content,
+              tag: 'Personal',
+              pinned: false,
+              updatedAt: new Date().toISOString(),
+            });
+          });
+          logActivity('Productivity', `Saved quick note "${title}"`);
+          showToast('Quick note saved');
+        };
+      }
+
+      const prodFileInput = document.getElementById('prod-file-input');
+      if (prodFileInput) {
+        prodFileInput.onchange = (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            updateData((d) => {
+              d.files.unshift({
+                id: `fl-${Date.now()}`,
+                name: file.name,
+                workspace: 'Personal',
+                tag: 'File',
+                sizeLabel: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+                dataUrl: reader.result,
+                uploadedAt: new Date().toISOString(),
+              });
+            });
+            showToast(`Uploaded ${file.name}`);
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        };
+      }
+
+      // Delegated Click Handlers
+      const root = document.getElementById('app-root');
+      root.onclick = (e) => {
+        const target = e.target;
+
+        const actionEl = target.closest('[data-action]');
+        if (actionEl) {
+          const act = actionEl.getAttribute('data-action');
+          if (act === 'open-supabase-modal') {
+            state.showSupabaseModal = true;
+            renderApp();
+          } else if (act === 'close-supabase-modal') {
+            state.showSupabaseModal = false;
+            renderApp();
+          } else if (act === 'copy-sql') {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = SUPABASE_SQL_SCHEMA;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+            } catch {}
+            state.copiedSql = true;
+            showToast('RLS SQL schema copied');
+            renderApp();
+            setTimeout(() => {
+              state.copiedSql = false;
+              renderApp();
+            }, 2000);
+          } else if (act === 'auth-mode-forgot') {
+            state.authFeedback = null;
+            state.authMode = 'forgot';
+            renderApp();
+          } else if (act === 'auth-mode-signup') {
+            state.authFeedback = null;
+            state.authMode = 'signup';
+            renderApp();
+          } else if (act === 'auth-mode-signin') {
+            state.authFeedback = null;
+            state.authMode = 'signin';
+            renderApp();
+          } else if (act === 'google-signin') {
+            const account = {
+              id: 'usr_google_varad_hub',
+              email: 'varad.workspace@gmail.com',
+              name: 'Varad',
+              provider: 'google',
+              createdAt: new Date().toISOString(),
+            };
+            localStorage.setItem('varad_hub_auth_v6', JSON.stringify(account));
+            state.currentUser = account;
+            loadUserWorkspace(account.id);
+            showToast('Signed in with Google');
+            renderApp();
+          } else if (act === 'logout') {
+            localStorage.removeItem('varad_hub_auth_v6');
+            state.currentUser = null;
+            state.authPassword = '';
+            renderApp();
+          } else if (act === 'toggle-focus') {
+            state.focusMode = !state.focusMode;
+            try {
+              if (state.focusMode && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+              } else if (!state.focusMode && document.exitFullscreen && document.fullscreenElement) {
+                document.exitFullscreen().catch(() => {});
+              }
+            } catch {}
+            showToast(state.focusMode ? 'Focus mode enabled' : 'Focus mode exited');
+            renderApp();
+          } else if (act === 'export-json') {
+            try {
+              const payload = {
+                app: 'VARAD HUB',
+                exportedAt: new Date().toISOString(),
+                user: state.currentUser,
+                workspace: state.data,
+              };
+              const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `varad-hub-backup-${getISTDateIso(0)}.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+              logActivity('Dashboard', 'Exported JSON workspace backup');
+              showToast('JSON backup downloaded');
+            } catch {
+              showToast('Could not export JSON backup');
+            }
+          } else if (act === 'trigger-import-json') {
+            document.getElementById('import-json-input')?.click();
+          } else if (act === 'reset-demo') {
+            state.data = createInitialWorkspace();
+            state.penNotebookId = state.data.notebooks[0]?.id || 'nb-1';
+            state.penPageIdx = 0;
+            persistWorkspace();
+            showToast('Demo / starter data restored');
+            renderApp();
+          } else if (act === 'open-add-event') {
+            state.showAddEventModal = true;
+            renderApp();
+          } else if (act === 'close-add-event') {
+            state.showAddEventModal = false;
+            renderApp();
+          } else if (act === 'cal-prev-month') {
+            state.calendarMonth = new Date(state.calendarMonth.getFullYear(), state.calendarMonth.getMonth() - 1, 1);
+            renderApp();
+          } else if (act === 'cal-next-month') {
+            state.calendarMonth = new Date(state.calendarMonth.getFullYear(), state.calendarMonth.getMonth() + 1, 1);
+            renderApp();
+          } else if (act === 'cal-today') {
+            state.calendarMonth = new Date();
+            state.selectedDateIso = getISTDateIso(0);
+            renderApp();
+          } else if (act === 'toggle-palm-rejection') {
+            state.penPalmRejection = !state.penPalmRejection;
+            state.penStylusReadout = state.penPalmRejection
+              ? 'Palm Rejection ON (Pen Only) • Ready for Stylus'
+              : 'Touch + Pen Active';
+            renderApp();
+          } else if (act === 'pen-save-vault') {
+            if (penCanvas && penCanvas.__exportNote) penCanvas.__exportNote(true);
+          } else if (act === 'pen-download-png') {
+            if (penCanvas && penCanvas.__exportNote) penCanvas.__exportNote(false);
+          } else if (act === 'pen-undo') {
+            if (penCanvas && penCanvas.__undo) penCanvas.__undo();
+          } else if (act === 'pen-redo') {
+            if (penCanvas && penCanvas.__redo) penCanvas.__redo();
+          } else if (act === 'pen-clear') {
+            if (penCanvas && penCanvas.__clear) penCanvas.__clear();
+          } else if (act === 'pen-add-page') {
+            const nb = state.data.notebooks.find((n) => n.id === state.penNotebookId) || state.data.notebooks[0];
+            if (nb) {
+              const curTpl = nb.pages[state.penPageIdx]?.template || 'ruled';
+              nb.pages.push({
+                id: `pg-${Date.now()}`,
+                title: `Page ${nb.pages.length + 1}`,
+                template: curTpl,
+                dataUrl: '',
+                updatedAt: new Date().toISOString(),
+              });
+              state.penPageIdx = nb.pages.length - 1;
+              persistWorkspace();
+              showToast('New page added');
+              renderApp();
+            }
+          } else if (act === 'pen-cancel-text') {
+            state.penTextPos = null;
+            state.penTextVal = '';
+            renderApp();
+          } else if (act === 'trigger-ca-file') {
+            document.getElementById('ca-file-input')?.click();
+          } else if (act === 'trigger-mood-upload') {
+            state.replacingMoodId = null;
+            document.getElementById('mood-upload-input')?.click();
+          } else if (act === 'trigger-prod-file') {
+            document.getElementById('prod-file-input')?.click();
+          }
+          return;
+        }
+
+        const navEl = target.closest('[data-nav]');
+        if (navEl) {
+          state.activeNav = navEl.getAttribute('data-nav');
+          renderApp();
+          return;
+        }
+
+        const searchJump = target.closest('[data-search-jump]');
+        if (searchJump) {
+          state.activeNav = searchJump.getAttribute('data-search-jump');
+          state.searchQuery = '';
+          state.searchFocused = false;
+          renderApp();
+          return;
+        }
+
+        const searchChip = target.closest('[data-search-chip]');
+        if (searchChip) {
+          state.searchFilter = searchChip.getAttribute('data-search-chip');
+          renderApp();
+          return;
+        }
+
+        const queueEl = target.closest('[data-select-queue]');
+        if (queueEl) {
+          state.selectedQueueId = queueEl.getAttribute('data-select-queue');
+          renderApp();
+          return;
+        }
+
+        const calDay = target.closest('[data-cal-day]');
+        if (calDay) {
+          state.selectedDateIso = calDay.getAttribute('data-cal-day');
+          renderApp();
+          return;
+        }
+
+        const evColor = target.closest('[data-ev-color]');
+        if (evColor) {
+          state.newEvColor = evColor.getAttribute('data-ev-color');
+          renderApp();
+          return;
+        }
+
+        const evDel = target.closest('[data-ev-del]');
+        if (evDel) {
+          e.stopPropagation();
+          const id = evDel.getAttribute('data-ev-del');
+          updateData((d) => {
+            d.events = d.events.filter((item) => item.id !== id);
+          });
+          return;
+        }
+
+        const evToggle = target.closest('[data-ev-toggle]');
+        if (evToggle) {
+          const id = evToggle.getAttribute('data-ev-toggle');
+          updateData((d) => {
+            d.events = d.events.map((item) => (item.id === id ? { ...item, completed: !item.completed } : item));
+          });
+          return;
+        }
+
+        // Pen Notebook / Page / Tool / Color / Template
+        const delNb = target.closest('[data-del-nb]');
+        if (delNb) {
+          e.stopPropagation();
+          const id = delNb.getAttribute('data-del-nb');
+          updateData((d) => {
+            d.notebooks = d.notebooks.filter((item) => item.id !== id);
+          });
+          state.penNotebookId = state.data.notebooks[0]?.id || '';
+          state.penPageIdx = 0;
+          renderApp();
+          return;
+        }
+
+        const selNb = target.closest('[data-select-nb]');
+        if (selNb) {
+          state.penNotebookId = selNb.getAttribute('data-select-nb');
+          state.penPageIdx = 0;
+          renderApp();
+          return;
+        }
+
+        const penPage = target.closest('[data-pen-page]');
+        if (penPage) {
+          state.penPageIdx = Number(penPage.getAttribute('data-pen-page'));
+          renderApp();
+          return;
+        }
+
+        const penToolBtn = target.closest('[data-pen-tool]');
+        if (penToolBtn) {
+          state.penTool = penToolBtn.getAttribute('data-pen-tool');
+          renderApp();
+          return;
+        }
+
+        const penInkBtn = target.closest('[data-pen-ink]');
+        if (penInkBtn) {
+          state.penInkColor = penInkBtn.getAttribute('data-pen-ink');
+          renderApp();
+          return;
+        }
+
+        const penHlBtn = target.closest('[data-pen-hl]');
+        if (penHlBtn) {
+          state.penHighlighterColor = penHlBtn.getAttribute('data-pen-hl');
+          renderApp();
+          return;
+        }
+
+        const penTplBtn = target.closest('[data-pen-tpl]');
+        if (penTplBtn) {
+          const tplVal = penTplBtn.getAttribute('data-pen-tpl');
+          const nb = state.data.notebooks.find((n) => n.id === state.penNotebookId) || state.data.notebooks[0];
+          const pg = nb?.pages[state.penPageIdx];
+          if (pg) {
+            pg.template = tplVal;
+            persistWorkspace();
+            renderApp();
+          }
+          return;
+        }
+
+        // CA Space controls
+        const caFilter = target.closest('[data-ca-filter]');
+        if (caFilter) {
+          const subj = caFilter.getAttribute('data-ca-filter');
+          state.caSubjectFilter = state.caSubjectFilter === subj ? 'All' : subj;
+          renderApp();
+          return;
+        }
+
+        const chDec = target.closest('[data-ch-hr-dec]');
+        if (chDec) {
+          const id = chDec.getAttribute('data-ch-hr-dec');
+          updateData((d) => {
+            d.caChapters = d.caChapters.map((c) => (c.id === id ? { ...c, hoursLogged: Math.max(0, c.hoursLogged - 1) } : c));
+          });
+          return;
+        }
+
+        const chInc = target.closest('[data-ch-hr-inc]');
+        if (chInc) {
+          const id = chInc.getAttribute('data-ch-hr-inc');
+          updateData((d) => {
+            d.caChapters = d.caChapters.map((c) => (c.id === id ? { ...c, hoursLogged: c.hoursLogged + 1 } : c));
+          });
+          return;
+        }
+
+        const chRev = target.closest('[data-ch-rev]');
+        if (chRev) {
+          const id = chRev.getAttribute('data-ch-rev');
+          updateData((d) => {
+            d.caChapters = d.caChapters.map((c) => {
+              if (c.id !== id) return c;
+              const nextRev = c.revisions + 1;
+              return { ...c, revisions: nextRev, status: nextRev >= 3 ? 'Mastered' : 'Revised' };
+            });
+          });
+          return;
+        }
+
+        const chStatus = target.closest('[data-ch-status]');
+        if (chStatus) {
+          const id = chStatus.getAttribute('data-ch-status');
+          const statuses = ['Not Started', 'In Progress', 'Revised', 'Mastered'];
+          updateData((d) => {
+            d.caChapters = d.caChapters.map((c) => {
+              if (c.id !== id) return c;
+              return { ...c, status: statuses[(statuses.indexOf(c.status) + 1) % statuses.length] };
+            });
+          });
+          return;
+        }
+
+        const caSchedToggle = target.closest('[data-ca-sched-toggle]');
+        if (caSchedToggle) {
+          const id = caSchedToggle.getAttribute('data-ca-sched-toggle');
+          updateData((d) => {
+            d.caSchedule = d.caSchedule.map((b) => (b.id === id ? { ...b, done: !b.done } : b));
+          });
+          return;
+        }
+
+        // Film Studio controls
+        const filmTab = target.closest('[data-film-tab]');
+        if (filmTab) {
+          state.filmSubTab = filmTab.getAttribute('data-film-tab');
+          renderApp();
+          return;
+        }
+
+        const moodReplace = target.closest('[data-mood-replace]');
+        if (moodReplace) {
+          state.replacingMoodId = moodReplace.getAttribute('data-mood-replace');
+          document.getElementById('mood-upload-input')?.click();
+          return;
+        }
+
+        const moodDel = target.closest('[data-mood-del]');
+        if (moodDel) {
+          const id = moodDel.getAttribute('data-mood-del');
+          updateData((d) => {
+            d.moodboard = d.moodboard.filter((m) => m.id !== id);
+          });
+          return;
+        }
+
+        // Productivity controls
+        const tkToggle = target.closest('[data-tk-toggle]');
+        if (tkToggle) {
+          const id = tkToggle.getAttribute('data-tk-toggle');
+          updateData((d) => {
+            d.tasks = d.tasks.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t));
+          });
+          return;
+        }
+
+        const tkDel = target.closest('[data-tk-del]');
+        if (tkDel) {
+          const id = tkDel.getAttribute('data-tk-del');
+          updateData((d) => {
+            d.tasks = d.tasks.filter((t) => t.id !== id);
+          });
+          return;
+        }
+
+        const qnDel = target.closest('[data-qn-del]');
+        if (qnDel) {
+          const id = qnDel.getAttribute('data-qn-del');
+          updateData((d) => {
+            d.quickNotes = d.quickNotes.filter((n) => n.id !== id);
+          });
+          return;
+        }
+
+        const flDel = target.closest('[data-fl-del]');
+        if (flDel) {
+          const id = flDel.getAttribute('data-fl-del');
+          updateData((d) => {
+            d.files = d.files.filter((f) => f.id !== id);
+          });
+        }
+      };
+
+      // Delegated Change Handlers for Selects & Sliders
+      root.onchange = (e) => {
+        const target = e.target;
+        const storyStage = target.closest('[data-story-stage]');
+        if (storyStage) {
+          const id = storyStage.getAttribute('data-story-stage');
+          updateData((d) => {
+            d.stories = d.stories.map((s) => (s.id === id ? { ...s, stage: target.value } : s));
+          });
+          return;
+        }
+
+        const sceneStatus = target.closest('[data-scene-status]');
+        if (sceneStatus) {
+          const id = sceneStatus.getAttribute('data-scene-status');
+          updateData((d) => {
+            d.filmScenes = d.filmScenes.map((sc) => (sc.id === id ? { ...sc, status: target.value } : sc));
+          });
+          return;
+        }
+
+        const fpRange = target.closest('[data-fp-range]');
+        if (fpRange) {
+          const id = fpRange.getAttribute('data-fp-range');
+          updateData((d) => {
+            d.filmProjects = d.filmProjects.map((fp) => (fp.id === id ? { ...fp, progress: Number(target.value) } : fp));
+          });
+        }
+      };
+    }
+
+    function renderApp() {
+      const root = document.getElementById('app-root');
+      if (!root) return;
+
+      const html = state.currentUser ? renderWorkspaceShell() : renderAuthScreen();
+      root.innerHTML = `${html}<div id="toast-slot"></div>`;
+      renderToastOnly();
+      bindAllEvents();
+      mountPenCanvasEngine();
+    }
+
+    // Boot
+    loadInitialSession();
+    renderApp();
+
+    setInterval(() => {
+      state.now = new Date();
+      if (state.currentUser && state.activeNav === 'dashboard') {
+        renderApp();
+      }
+    }, 1000);
+  </script>
+</body>
+</html>
